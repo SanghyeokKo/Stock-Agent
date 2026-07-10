@@ -30,3 +30,10 @@ pydantic>=2.9
 # ===== 프론트 =====
 fastapi>=0.115
 uvicorn[standard]>=0.30
+
+# Phase 2
+sqlalchemy>=2.0
+psycopg2-binary>=2.9
+apscheduler>=3.10
+pytest>=8.0
+# alembic>=1.13   # 스키마 안정화 후 마이그레이션 도입 시

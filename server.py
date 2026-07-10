@@ -1,11 +1,6 @@
-"""FastAPI 웹 서버 — LangGraph 그래프를 HTTP 엔드포인트로 노출.
-
-- POST /api/chat : 사용자 메시지를 그래프에 전달하고 응답 반환
-- GET  /        : web/index.html 정적 프론트 서빙
-
-기존 main.py(CLI)는 개발/디버깅용으로 그대로 유지된다.
-"""
+"""통합 서버 — Phase 1 챗봇 + Phase 2 자동매매 API."""
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -15,16 +10,34 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from graph.builder import build_graph
+# ── Phase 2 라우터 & DB ──
+from api import portfolio, stocks, trading
+from db.database import init_db
 
-app = FastAPI(title="Stock Agent API")
 
-# 그래프는 서버 프로세스 생애 동안 하나만 유지 (MemorySaver도 함께 살아있음)
+# ── lifespan: 시작 시 DB 초기화, 종료 시 데몬 정리 ──
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+    from trading.daemon import kill_daemon
+    kill_daemon()
+
+
+app = FastAPI(title="Stock Agent (Phase 1 + 2)", lifespan=lifespan)
+
+# ── Phase 2 API 라우터 등록 ──
+app.include_router(portfolio.router)
+app.include_router(stocks.router)
+app.include_router(trading.router)
+
+# ── Phase 1 챗봇 (기존 내용 그대로) ──
 _graph = build_graph()
 
 
 class ChatRequest(BaseModel):
     message: str
-    thread_id: Optional[str] = None  # 없으면 서버가 새로 발급
+    thread_id: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
@@ -38,20 +51,16 @@ class ChatResponse(BaseModel):
 def chat(req: ChatRequest):
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="빈 메시지는 보낼 수 없습니다.")
-
     thread_id = req.thread_id or f"web-{uuid.uuid4().hex[:8]}"
     config = {"configurable": {"thread_id": thread_id}}
-
     try:
         result = _graph.invoke({"messages": [("user", req.message)]}, config)
-    except Exception as e:  # noqa: BLE001 — 어떤 예외든 사용자에게 JSON으로 전달
+    except Exception as e:
         raise HTTPException(status_code=500, detail=f"에이전트 실행 실패: {e}")
-
     return ChatResponse(
         thread_id=thread_id,
         intent=result.get("intent"),
         reply=result["messages"][-1].content,
-        # 이 턴이 portfolio 노드를 실제로 지났을 때만 노출 (State 누출 방지)
         structured_output=(
             result.get("structured_output")
             if result.get("intent") == "portfolio" else None
@@ -64,7 +73,7 @@ def health():
     return {"status": "ok"}
 
 
-# 정적 프론트 서빙 — /web/* 는 파일, / 는 index.html
+# ── 정적 프론트 서빙 ──
 _WEB_DIR = Path(__file__).parent / "web"
 app.mount("/web", StaticFiles(directory=str(_WEB_DIR)), name="web")
 

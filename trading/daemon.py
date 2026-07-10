@@ -1,0 +1,70 @@
+"""Trading Daemon — FastAPI lifespan에 붙는 백그라운드 스케줄러 (초기: 단일 프로세스)."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+
+from db.database import SessionLocal
+from db.models import Strategy
+from trading.cycle import run_cycle
+
+KST = ZoneInfo("Asia/Seoul")
+_scheduler: BackgroundScheduler | None = None
+
+
+def _in_market_hours(now: datetime | None = None) -> bool:
+    now = now or datetime.now(KST)
+    if now.weekday() >= 5:                    # 주말
+        return False
+    hm = now.hour * 60 + now.minute
+    return 9 * 60 <= hm <= 15 * 60 + 20       # 09:00~15:20 KST
+    # TODO: 거래소 휴장일 캘린더 테이블 연동
+
+
+def _job():
+    if not _in_market_hours():
+        print("[daemon] 장 운영시간 아님 — 스킵")
+        return
+    result = run_cycle(trigger="scheduler")
+    print(f"[daemon] cycle 완료: {result}")
+
+
+def start_daemon() -> str:
+    global _scheduler
+    if _scheduler and _scheduler.running:
+        return "already_running"
+    with SessionLocal() as s:
+        strat = s.query(Strategy).filter_by(is_active=True).first()
+        cron = strat.rebalance_cron if strat else "0 10 * * 1-5"
+    _scheduler = BackgroundScheduler(timezone=KST)
+    _scheduler.add_job(_job, CronTrigger.from_crontab(cron), id="trade_cycle",
+                       max_instances=1, coalesce=True)   # 중복 실행 금지
+    _scheduler.start()
+    return f"started (cron: {cron} KST)"
+
+
+def pause_daemon() -> str:
+    if _scheduler and _scheduler.running:
+        _scheduler.pause()
+        return "paused"
+    return "not_running"
+
+
+def kill_daemon() -> str:
+    """킬스위치 — 정지. (미체결 취소는 Step 5 주문 연동 시 여기에 추가)"""
+    global _scheduler
+    if _scheduler:
+        _scheduler.shutdown(wait=False)
+        _scheduler = None
+        return "killed"
+    return "not_running"
+
+
+def daemon_status() -> dict:
+    running = bool(_scheduler and _scheduler.running)
+    next_run = None
+    if running:
+        job = _scheduler.get_job("trade_cycle")
+        next_run = str(job.next_run_time) if job else None
+    return {"running": running, "next_run": next_run}
