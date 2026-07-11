@@ -21,6 +21,8 @@ export const endpoints = {
     api.get("/v1/trading/decisions", { params: { limit } }).then((r) => r.data),
   daemonStatus: () => api.get("/v1/trading/daemon/status").then((r) => r.data),
   runCycle: () => api.post("/v1/trading/cycle/run").then((r) => r.data),
+  saveReview: (id, note) =>
+    api.patch(`/v1/trading/decisions/${id}/review`, { note }).then((r) => r.data),
   daemonStart: () => api.post("/v1/trading/daemon/start").then((r) => r.data),
   daemonPause: () => api.post("/v1/trading/daemon/pause").then((r) => r.data),
   daemonKill: () => api.post("/v1/trading/daemon/kill").then((r) => r.data),

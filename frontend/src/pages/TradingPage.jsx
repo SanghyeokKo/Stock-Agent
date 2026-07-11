@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endpoints } from "../api/client.js";
 import { Card } from "../components/Card.jsx";
@@ -48,19 +49,79 @@ function actionStyle(a) {
   return ACTION_STYLE[a] || "text-muted border-ink-line bg-ink-soft";
 }
 
+function OutcomeRow({ o }) {
+  const cell = (v) =>
+    v == null ? <span className="text-muted">—</span>
+      : <span className={v > 0 ? "text-up" : v < 0 ? "text-down" : "text-muted"}>
+          {v > 0 ? "+" : ""}{v}%
+        </span>;
+  return (
+    <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-4 text-xs tabular py-1">
+      <span>{o.symbol} <span className={o.side === "BUY" ? "text-up" : "text-down"}>{o.side}</span></span>
+      <span>1d {cell(o.pnl_1d)}</span>
+      <span>5d {cell(o.pnl_5d)}</span>
+      <span>20d {cell(o.pnl_20d)}</span>
+    </div>
+  );
+}
+
+function ReviewBox({ d }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState(d.review_note || "");
+  const save = useMutation({
+    mutationFn: () => endpoints.saveReview(d.id, note),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["decisions"] }),
+  });
+  return (
+    <div className="mt-3 pt-3 border-t border-ink-line/60">
+      <div className="text-xs text-muted mb-1.5">
+        복기 메모 {d.review_note ? "✅" : (d.virtual_fills?.length ? "⚠️ 미작성" : "")}
+      </div>
+      <div className="flex gap-2">
+        <input value={note} onChange={(e) => setNote(e.target.value)}
+          placeholder="이 판단에 대한 복기 (왜 맞았나/틀렸나)"
+          className="flex-1 bg-ink border border-ink-line rounded px-3 py-1.5 text-xs
+                     placeholder:text-muted focus:outline-none focus:border-gold/50" />
+        <button onClick={() => save.mutate()} disabled={save.isPending}
+          className="px-3 py-1.5 rounded text-xs bg-paper hover:bg-ink-line
+                     disabled:opacity-40 transition">
+          {save.isPending ? "저장중" : "저장"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function DecisionCard({ d }) {
   const fills = d.virtual_fills || [];
   const checks = d.risk_checks || [];
+  const llmStocks = d.llm?.stocks || [];
   return (
     <div className="border border-ink-line rounded-lg p-4">
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
         <span className={`text-xs font-mono px-2 py-1 rounded border ${actionStyle(d.final_action)}`}>
           {d.final_action}
         </span>
         <span className="text-xs text-muted font-mono">
-          v{d.strategy_version} · {new Date(d.created_at).toLocaleString("ko-KR")}
+          v{d.strategy_version} · {d.llm?.model && d.llm.model !== "stub" && (
+            <span className="text-gold">LLM:{d.llm.model} · </span>
+          )}
+          {new Date(d.created_at).toLocaleString("ko-KR")}
         </span>
       </div>
+
+      {llmStocks.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {llmStocks.map((st) => (
+            <span key={st.symbol}
+              className={`text-[10px] font-mono px-2 py-1 rounded border ${
+                st.gate_passed ? "border-down/40 text-down" : "border-up/40 text-up"}`}>
+              {st.symbol} 감성{st.sentiment >= 0 ? "+" : ""}{st.sentiment} · 확신{st.confidence}
+              {!st.gate_passed && " · 게이트탈락"}
+            </span>
+          ))}
+        </div>
+      )}
 
       {fills.length > 0 && (
         <div className="mb-3">
@@ -73,6 +134,13 @@ function DecisionCard({ d }) {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {(d.outcomes || []).length > 0 && (
+        <div className="mb-3">
+          <div className="text-xs text-muted mb-1">사후 성과 (가상)</div>
+          {d.outcomes.map((o, i) => <OutcomeRow key={i} o={o} />)}
         </div>
       )}
 
@@ -107,6 +175,8 @@ function DecisionCard({ d }) {
           </div>
         </details>
       )}
+
+      <ReviewBox d={d} />
     </div>
   );
 }
