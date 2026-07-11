@@ -26,3 +26,5 @@ frontend/node_modules/
 frontend/dist/
 # 배포용 압축
 *.zip
+# 생성 산출물
+reports/

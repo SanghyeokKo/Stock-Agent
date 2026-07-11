@@ -1,18 +1,23 @@
-"""매매 사이클 — 수집 → 시그널 → (LLM 스텁) → Policy → Risk → 기록.
+"""매매 사이클 — 수집 → 시그널 → LLM 분석 → Policy → LLM 거부권 → Risk → 기록.
 
-Stage A: dry_run 전용. 주문 실행 코드는 이 모듈에 존재하지 않는다
-(아이디어-주문 물리 분리 원칙 — 실행은 Step 5의 execution/ 모듈에만).
+Step 4 변경:
+- 예수금: 하드코딩 500만원 → brokers.cash.get_cash_balance() 실제 조회
+- LLM: analysis_stub → strategy.analysis (뉴스 감성 + 6문 게이트)
+- LLM 거부권: effective_confidence < 0.4 인 종목의 BUY 후보 제거 (설계서 Stage C)
+주문 실행 코드는 여전히 이 모듈에 존재하지 않는다 (Step 5의 execution/ 전용).
 """
 import uuid
 from datetime import datetime, timezone
 
 from db.database import SessionLocal
 from db.models import DecisionLog, Strategy, StrategyRuleRow
-from strategy import analysis_stub
+from strategy import analysis
 from strategy.dsl import StrategyRule
 from strategy.policy import build_orders
 from strategy.risk import RiskLimits, validate_order
 from strategy.signals import compute_signals
+
+LLM_VETO_THRESHOLD = 0.4
 
 
 def _load_active_rules(session) -> list[StrategyRule]:
@@ -25,14 +30,14 @@ def _load_active_rules(session) -> list[StrategyRule]:
 
 
 def collect_market_state() -> dict:
-    """브로커에서 잔고·시세 수집. Phase 1 어댑터 재사용 (시세/주문 분리 팩토리)."""
+    """브로커에서 잔고·시세·예수금 수집."""
     try:
         from brokers.factory import get_order_broker, get_quote_broker
-    except ImportError:                      # 구버전 팩토리 호환
+    except ImportError:
         from brokers.factory import get_broker as get_order_broker
         get_quote_broker = get_order_broker
 
-    positions = get_order_broker().get_balance()          # 잔고는 주문 브로커 기준
+    positions = get_order_broker().get_balance()
     holdings = [p.to_dict() for p in positions]
 
     qb = get_quote_broker()
@@ -43,18 +48,34 @@ def collect_market_state() -> dict:
     for sym in watch | {h["symbol"] for h in holdings}:
         try:
             q = qb.get_domestic_quote(sym)
-            quotes[sym] = {"price": q.price, "change_rate": q.change_rate}
-        except Exception as e:               # 부분 실패는 사이클을 죽이지 않는다
+            quotes[sym] = {"price": q.price, "change_rate": q.change_rate,
+                           "name": getattr(q, "name", sym)}
+        except Exception as e:
             quotes[sym] = {"price": None, "change_rate": None, "error": str(e)}
 
-    # TODO(Step 1): 예수금 조회 TR 연동. 임시로 고정 현금 (dry_run 검증용)
-    cash = 5_000_000.0
+    # ── Step 4: 예수금 실제 조회 (실패 시 사이클 중단 — 기준점 없는 판단 금지) ──
+    from brokers.cash import get_cash_balance
+    cash = get_cash_balance()
+
     return {"holdings": holdings, "quotes": quotes, "cash": cash,
             "collected_at": datetime.now(timezone.utc).isoformat()}
 
 
+def _apply_llm_veto(candidates, llm: dict, audit: list):
+    """게이트 통과한 LLM 판단 중 확신도가 낮은 종목의 매수 후보 제거 (거부권만)."""
+    conf = {st["symbol"]: st["effective_confidence"] for st in llm.get("stocks", [])}
+    kept = []
+    for c in candidates:
+        if c.side == "BUY" and c.symbol in conf and conf[c.symbol] < LLM_VETO_THRESHOLD:
+            audit.append({"step": "llm_veto", "symbol": c.symbol,
+                          "confidence": conf[c.symbol],
+                          "note": f"LLM 확신도 {conf[c.symbol]:.2f} < {LLM_VETO_THRESHOLD}"})
+        else:
+            kept.append(c)
+    return kept
+
+
 def run_cycle(trigger: str = "manual") -> dict:
-    """한 사이클 실행. 반환: 요약 dict (API 응답용). 모든 과정은 decision_logs에 기록."""
     cycle_id = uuid.uuid4()
     with SessionLocal() as s:
         strat = s.query(Strategy).filter_by(is_active=True).first()
@@ -64,7 +85,6 @@ def run_cycle(trigger: str = "manual") -> dict:
         try:
             collected = collect_market_state()
         except Exception as e:
-            # 잔고 조회 실패 = 기준점 없음 → 사이클 중단 (설계서 4.3)
             s.add(DecisionLog(cycle_id=cycle_id, strategy_version=strat.version,
                               collected_data={"error": str(e), "trigger": trigger},
                               final_action="aborted_collect_failed"))
@@ -76,13 +96,24 @@ def run_cycle(trigger: str = "manual") -> dict:
             holdings=collected["holdings"], quotes=collected["quotes"],
             targets=strat.targets or {}, cash=collected["cash"],
         )
-        llm = analysis_stub.analyze(collected)            # Stage C 훅 (지금은 중립)
+
+        # ── Step 4: LLM 분석 (실패해도 사이클은 계속 — analysis가 스텁 반환) ──
+        names = {sym: q.get("name", sym) for sym, q in collected["quotes"].items()}
+        llm = analysis.analyze(collected, signals, symbol_names=names)
+        # 감성 점수를 시그널에 병합 → DSL 규칙(news_sentiment 지표)이 사용 가능
+        for st in llm.get("stocks", []):
+            if st["symbol"] in signals["symbols"] and st.get("gate_passed"):
+                signals["symbols"][st["symbol"]]["news_sentiment"] = st["sentiment"]
+
         rules = _load_active_rules(s)
         policy = build_orders(signals, rules, strat.params or {})
 
+        # ── Step 4: LLM 거부권 (게이트 통과 판단만 반영) ──
+        candidates = _apply_llm_veto(policy.candidates, llm, policy.audit)
+
         limits = RiskLimits(**(strat.risk_limits or {}))
         risk_results, approved = [], []
-        for i, c in enumerate(policy.candidates):
+        for i, c in enumerate(candidates):
             r = validate_order(c, signals, limits, todays_order_count=i)
             risk_results.append({"symbol": c.symbol, "side": c.side, "qty": c.qty,
                                  "limit_price": c.limit_price, "passed": r.passed,
@@ -93,9 +124,9 @@ def run_cycle(trigger: str = "manual") -> dict:
         if policy.vetoed_by:
             action = f"vetoed:{policy.vetoed_by}"
         elif not approved:
-            action = "no_action" if not policy.candidates else "all_rejected_by_risk"
+            action = "no_action" if not candidates else "all_rejected_by_risk"
         else:
-            action = f"{strat.mode}_recorded"             # dry_run: 기록만
+            action = f"{strat.mode}_recorded"
 
         virtual_fills = [{"symbol": c.symbol, "side": c.side, "qty": c.qty,
                           "virtual_price": c.limit_price} for c in approved]
@@ -109,4 +140,5 @@ def run_cycle(trigger: str = "manual") -> dict:
         s.commit()
 
     return {"cycle_id": str(cycle_id), "final_action": action,
-            "candidates": len(risk_results), "approved_virtual": len(virtual_fills)}
+            "candidates": len(risk_results), "approved_virtual": len(virtual_fills),
+            "llm_model": llm.get("model"), "cash": collected["cash"]}

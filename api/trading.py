@@ -166,7 +166,38 @@ def cycle_run():
 def decisions(limit: int = 10):
     with SessionLocal() as s:
         rows = (s.query(DecisionLog).order_by(DecisionLog.id.desc()).limit(limit).all())
-        return [{"id": d.id, "cycle_id": str(d.cycle_id),
-                 "strategy_version": d.strategy_version, "final_action": d.final_action,
-                 "virtual_fills": d.virtual_fills, "risk_checks": d.risk_checks,
-                 "created_at": str(d.created_at)} for d in rows]
+        out = []
+        for d in rows:
+            llm = d.llm_analysis or {}
+            out.append({
+                "id": d.id, "cycle_id": str(d.cycle_id),
+                "strategy_version": d.strategy_version, "final_action": d.final_action,
+                "virtual_fills": d.virtual_fills, "risk_checks": d.risk_checks,
+                "outcomes": getattr(d, "outcomes", None) or [],
+                "review_note": d.review_note or "",
+                "llm": {"model": llm.get("model"),
+                        "summary": llm.get("market_summary", "")[:200],
+                        "stocks": [{"symbol": st.get("symbol"),
+                                    "sentiment": st.get("sentiment"),
+                                    "confidence": st.get("effective_confidence"),
+                                    "gate_passed": st.get("gate_passed")}
+                                   for st in llm.get("stocks", [])]},
+                "created_at": str(d.created_at),
+            })
+        return out
+
+
+class ReviewNote(BaseModel):
+    note: str
+
+
+@router.patch("/decisions/{decision_id}/review")
+def save_review(decision_id: int, body: ReviewNote):
+    """복기 메모 저장 — Gate 2 승격 조건(체결 건 전수 복기)의 입력 창구."""
+    with SessionLocal() as s:
+        d = s.get(DecisionLog, decision_id)
+        if not d:
+            raise HTTPException(404, "decision 없음")
+        d.review_note = body.note
+        s.commit()
+        return {"ok": True, "id": decision_id}

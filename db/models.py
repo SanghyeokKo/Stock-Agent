@@ -79,6 +79,7 @@ class DecisionLog(Base):
     risk_checks: Mapped[list] = mapped_column(JSONB, default=list)
     final_action: Mapped[str] = mapped_column(String(30), default="no_action")
     virtual_fills: Mapped[list] = mapped_column(JSONB, default=list)   # dry_run 가상 체결
+    outcomes: Mapped[list] = mapped_column(JSONB, default=list)        # N일 후 가상 손익 (backfill)
     review_note: Mapped[str] = mapped_column(Text, default="")         # 사람의 복기 메모
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
