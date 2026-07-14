@@ -21,6 +21,13 @@ export const endpoints = {
     api.get("/v1/trading/decisions", { params: { limit } }).then((r) => r.data),
   daemonStatus: () => api.get("/v1/trading/daemon/status").then((r) => r.data),
   runCycle: () => api.post("/v1/trading/cycle/run").then((r) => r.data),
+  approvals: () => api.get("/v1/trading/approvals").then((r) => r.data),
+  approveProposal: (id) =>
+    api.post(`/v1/trading/approvals/${id}/approve`).then((r) => r.data),
+  rejectProposal: (id, note) =>
+    api.post(`/v1/trading/approvals/${id}/reject`, { note }).then((r) => r.data),
+  setMode: (mode, confirm = "") =>
+    api.post("/v1/trading/mode", { mode, confirm }).then((r) => r.data),
   saveReview: (id, note) =>
     api.patch(`/v1/trading/decisions/${id}/review`, { note }).then((r) => r.data),
   daemonStart: () => api.post("/v1/trading/daemon/start").then((r) => r.data),

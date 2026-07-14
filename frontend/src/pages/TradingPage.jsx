@@ -38,6 +38,126 @@ function DaemonControls() {
   );
 }
 
+/* ── HITL 승인 큐 (Step 5) ─────────────────────── */
+function ApprovalQueue() {
+  const qc = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["approvals"], queryFn: endpoints.approvals, refetchInterval: 10_000,
+  });
+  const done = () => {
+    qc.invalidateQueries({ queryKey: ["approvals"] });
+    qc.invalidateQueries({ queryKey: ["decisions"] });
+  };
+  const approve = useMutation({ mutationFn: endpoints.approveProposal, onSuccess: done });
+  const reject = useMutation({
+    mutationFn: ({ id, note }) => endpoints.rejectProposal(id, note), onSuccess: done,
+  });
+
+  const items = data || [];
+  return (
+    <Card title={`승인 대기 주문 ${items.length ? `(${items.length})` : ""}`}
+          right={<span className="text-[11px] text-muted">30분 내 미결정 = 자동 만료</span>}>
+      {!items.length && (
+        <div className="text-muted text-sm py-4 text-center">
+          대기 중인 주문 제안이 없습니다.
+        </div>
+      )}
+      <div className="space-y-3">
+        {items.map((p) => {
+          const remain = Math.max(0,
+            Math.floor((new Date(p.expires_at) - Date.now()) / 60000));
+          return (
+            <div key={p.id}
+                 className="border border-gold/30 bg-gold/5 rounded-lg p-4">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="tabular text-sm">
+                  <span className="font-medium">{p.symbol}</span>{" "}
+                  <span className={p.side === "BUY" ? "text-up" : "text-down"}>
+                    {p.side}
+                  </span>{" "}
+                  {p.qty}주 @ {won(p.limit_price)}
+                  <span className="text-muted ml-2">
+                    = {won(p.qty * p.limit_price)}
+                  </span>
+                </div>
+                <span className="text-xs text-muted font-mono">
+                  만료까지 ~{remain}분
+                </span>
+              </div>
+              <div className="text-xs text-muted mt-1.5">{p.reasoning}</div>
+              {approve.error && approve.variables === p.id && (
+                <div className="text-xs text-up mt-2">
+                  ❌ {approve.error.response?.data?.detail || approve.error.message}
+                </div>
+              )}
+              <div className="flex gap-2 mt-3">
+                <button onClick={() => approve.mutate(p.id)}
+                        disabled={approve.isPending}
+                        className="px-4 py-1.5 rounded-lg text-xs font-medium bg-gold
+                                   text-ink hover:brightness-110 disabled:opacity-40">
+                  {approve.isPending ? "실행 중…" : "승인 → 주문 실행"}
+                </button>
+                <button onClick={() => {
+                          const note = window.prompt("거부 사유 (복기용)", "") ?? "";
+                          reject.mutate({ id: p.id, note });
+                        }}
+                        className="px-4 py-1.5 rounded-lg text-xs bg-paper hover:bg-ink-line">
+                  거부
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+/* ── 모드 전환 (Step 5) ────────────────────────── */
+function ModeSwitch({ mode }) {
+  const qc = useQueryClient();
+  const set = useMutation({
+    mutationFn: ({ m, confirm }) => endpoints.setMode(m, confirm),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["strategy"] }),
+  });
+  const MODES = [
+    { key: "dry_run", label: "dry_run", desc: "판단만 기록" },
+    { key: "approval", label: "approval", desc: "사람 승인 후 주문" },
+    { key: "auto", label: "auto", desc: "자동 주문" },
+  ];
+  return (
+    <div className="flex items-center gap-2 flex-wrap">
+      {MODES.map((m) => (
+        <button key={m.key}
+          onClick={() => {
+            if (m.key === mode) return;
+            if (m.key === "auto") {
+              const ok = window.prompt(
+                "auto 승격은 조건표(거부율<30%, 4주 운영 등) 충족 후에만.\n" +
+                "진행하려면 PROMOTE 를 입력하세요.");
+              if (ok !== "PROMOTE") return;
+              set.mutate({ m: m.key, confirm: "PROMOTE" });
+            } else {
+              set.mutate({ m: m.key, confirm: "" });
+            }
+          }}
+          className={`px-3 py-1.5 rounded-lg text-xs font-mono border transition ${
+            mode === m.key
+              ? "border-gold text-gold bg-gold/10"
+              : "border-ink-line text-muted hover:text-white"}`}
+          title={m.desc}>
+          {m.label}
+        </button>
+      ))}
+      {set.error && (
+        <span className="text-xs text-up">
+          {set.error.response?.data?.detail || set.error.message}
+        </span>
+      )}
+    </div>
+  );
+}
+
 const ACTION_STYLE = {
   all_rejected_by_risk: "text-up border-up/40 bg-up/10",
   no_action: "text-muted border-ink-line bg-ink-soft",
@@ -197,9 +317,11 @@ export default function TradingPage() {
       </header>
 
       <div className="grid gap-6">
-        <Card title="데몬 제어">
+        <Card title="데몬 제어" right={<ModeSwitch mode={s?.mode} />}>
           <DaemonControls />
         </Card>
+
+        <ApprovalQueue />
 
         <div className="grid md:grid-cols-2 gap-6">
           <Card title="목표 비중">

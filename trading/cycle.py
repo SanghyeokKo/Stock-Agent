@@ -121,15 +121,46 @@ def run_cycle(trigger: str = "manual") -> dict:
             if r.passed:
                 approved.append(c)
 
+        virtual_fills = [{"symbol": c.symbol, "side": c.side, "qty": c.qty,
+                          "virtual_price": c.limit_price} for c in approved]
+
+        # ── Step 5: 모드별 후속 처리 ──
+        proposal_ids, exec_results = [], []
         if policy.vetoed_by:
             action = f"vetoed:{policy.vetoed_by}"
         elif not approved:
             action = "no_action" if not candidates else "all_rejected_by_risk"
+        elif strat.mode == "dry_run":
+            action = "dry_run_recorded"
         else:
-            action = f"{strat.mode}_recorded"
+            # approval/auto: Risk 통과분을 OrderProposal(pending)로 큐잉
+            from datetime import timedelta
+            from db.models import OrderProposal
+            for c, rc in zip(approved, [r for r in risk_results if r["passed"]]):
+                p = OrderProposal(
+                    cycle_id=cycle_id, symbol=c.symbol, side=c.side,
+                    qty=c.qty, limit_price=c.limit_price,
+                    reasoning=c.reason, risk_check_result=rc["checks"],
+                    status="pending",
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
+                )
+                s.add(p)
+                s.flush()                      # id 확보
+                proposal_ids.append(p.id)
+            s.commit()
 
-        virtual_fills = [{"symbol": c.symbol, "side": c.side, "qty": c.qty,
-                          "virtual_price": c.limit_price} for c in approved]
+            if strat.mode == "auto":
+                # auto: 동일 실행 경로(executor)를 통해 즉시 실행 — 별도 지름길 없음
+                from execution.order_executor import ExecutionError, execute_proposal
+                for pid in proposal_ids:
+                    try:
+                        exec_results.append(execute_proposal(pid, decided_by="auto"))
+                    except ExecutionError as e:
+                        exec_results.append({"ok": False, "proposal_id": pid,
+                                             "error": str(e)})
+                action = "auto_executed"
+            else:
+                action = "proposals_created"   # 사람 승인 대기
 
         s.add(DecisionLog(
             cycle_id=cycle_id, strategy_version=strat.version,
@@ -141,4 +172,5 @@ def run_cycle(trigger: str = "manual") -> dict:
 
     return {"cycle_id": str(cycle_id), "final_action": action,
             "candidates": len(risk_results), "approved_virtual": len(virtual_fills),
+            "proposals": proposal_ids, "executions": exec_results,
             "llm_model": llm.get("model"), "cash": collected["cash"]}

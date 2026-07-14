@@ -30,6 +30,15 @@ def _job():
     print(f"[daemon] cycle 완료: {result}")
 
 
+def _backfill_job():
+    """장 마감 후 가상 체결 성과 자동 백필 (Step 4 스크립트의 데몬 등록판)."""
+    try:
+        from scripts.backfill_outcomes import backfill
+        backfill()
+    except Exception as e:
+        print(f"[daemon] backfill 실패: {e}")
+
+
 def start_daemon() -> str:
     global _scheduler
     if _scheduler and _scheduler.running:
@@ -40,8 +49,11 @@ def start_daemon() -> str:
     _scheduler = BackgroundScheduler(timezone=KST)
     _scheduler.add_job(_job, CronTrigger.from_crontab(cron), id="trade_cycle",
                        max_instances=1, coalesce=True)   # 중복 실행 금지
+    # 매 거래일 16:10 KST: 사후 성과 백필 (사람이 버튼 누를 일이 아님)
+    _scheduler.add_job(_backfill_job, CronTrigger.from_crontab("10 16 * * 1-5"),
+                       id="outcome_backfill", max_instances=1, coalesce=True)
     _scheduler.start()
-    return f"started (cron: {cron} KST)"
+    return f"started (cycle: {cron} / backfill: 10 16 * * 1-5 KST)"
 
 
 def pause_daemon() -> str:

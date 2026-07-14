@@ -5,8 +5,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from db.database import SessionLocal
-from db.models import (DecisionLog, MetricRegistry, RuleChangeLog, Strategy,
-                       StrategyRuleRow)
+from db.models import (DecisionLog, MetricRegistry, OrderProposal, RuleChangeLog,
+                       Strategy, StrategyRuleRow, TradeLog)
 from strategy.dsl import StrategyRule, validate_rule
 from strategy.rule_engine import find_conflicts
 from trading import daemon
@@ -36,8 +36,8 @@ def get_strategy():
 
 @router.put("/strategy")
 def update_strategy(body: StrategyUpdate):
-    if body.mode and body.mode != "dry_run":
-        raise HTTPException(403, "모드 승격은 승격 조건표(Gate) 통과 후 별도 절차로만 가능")
+    if body.mode:
+        raise HTTPException(403, "모드 변경은 POST /trading/mode 로만 가능")
     with SessionLocal() as s:
         st = s.query(Strategy).filter_by(is_active=True).first()
         if not st:
@@ -135,6 +135,79 @@ def retire_rule(rule_id: str, note: str = ""):
         return {"ok": True}
 
 
+# ── HITL 승인 큐 (Step 5) ─────────────────────────
+def _expire_stale(s):
+    """만료 시각이 지난 pending 제안을 expired로 정리 (기본값: 실행 안 함)."""
+    now = datetime.now(timezone.utc)
+    for p in s.query(OrderProposal).filter_by(status="pending"):
+        if p.expires_at and now > p.expires_at:
+            p.status = "expired"
+    s.commit()
+
+
+@router.get("/approvals")
+def list_approvals():
+    with SessionLocal() as s:
+        _expire_stale(s)
+        rows = (s.query(OrderProposal).filter_by(status="pending")
+                 .order_by(OrderProposal.id).all())
+        return [{"id": p.id, "cycle_id": str(p.cycle_id), "symbol": p.symbol,
+                 "side": p.side, "qty": p.qty, "limit_price": p.limit_price,
+                 "reasoning": p.reasoning, "risk_check_result": p.risk_check_result,
+                 "created_at": str(p.created_at), "expires_at": str(p.expires_at)}
+                for p in rows]
+
+
+@router.post("/approvals/{proposal_id}/approve")
+def approve_proposal(proposal_id: int):
+    """사람 승인 → 유일한 실행 경로(executor)로 주문. 실패 사유는 그대로 반환."""
+    from execution.order_executor import ExecutionError, execute_proposal
+    try:
+        return execute_proposal(proposal_id, decided_by="user")
+    except ExecutionError as e:
+        raise HTTPException(409, str(e))
+
+
+class RejectBody(BaseModel):
+    note: str = ""
+
+
+@router.post("/approvals/{proposal_id}/reject")
+def reject_proposal(proposal_id: int, body: RejectBody):
+    with SessionLocal() as s:
+        p = s.get(OrderProposal, proposal_id)
+        if not p or p.status != "pending":
+            raise HTTPException(404, "pending 제안 아님")
+        p.status, p.decided_at = "rejected", datetime.now(timezone.utc)
+        p.reasoning = (p.reasoning or "") + f"\n[거부 사유] {body.note}"
+        s.commit()
+        return {"ok": True, "id": proposal_id}
+
+
+# ── 모드 전환 게이트 (Step 5) ─────────────────────
+class ModeBody(BaseModel):
+    mode: str                       # dry_run | approval | auto
+    confirm: str = ""               # auto 전환 시 "PROMOTE" 필수
+
+
+@router.post("/mode")
+def set_mode(body: ModeBody):
+    if body.mode not in ("dry_run", "approval", "auto"):
+        raise HTTPException(400, "mode는 dry_run|approval|auto")
+    if body.mode == "auto" and body.confirm != "PROMOTE":
+        raise HTTPException(403,
+            "auto 승격은 승격 조건표(거부율<30%, 4주 운영 등) 확인 후 "
+            'confirm="PROMOTE" 와 함께 요청하세요')
+    with SessionLocal() as s:
+        st = s.query(Strategy).filter_by(is_active=True).first()
+        if not st:
+            raise HTTPException(404, "활성 전략 없음")
+        st.mode = body.mode
+        st.version += 1
+        s.commit()
+        return {"ok": True, "mode": st.mode, "version": st.version}
+
+
 # ── 데몬 / 사이클 / 판단로그 ──────────────────────
 @router.post("/daemon/start")
 def daemon_start():
@@ -148,7 +221,13 @@ def daemon_pause():
 
 @router.post("/daemon/kill")
 def daemon_kill():
-    return {"status": daemon.kill_daemon()}
+    """킬스위치 — 데몬 정지 + pending 제안 전량 만료.
+    (브로커 측 미체결 지정가 취소는 정정취소 TR(VTTC0803U) 연동 시 추가 — TODO)"""
+    with SessionLocal() as s:
+        n = (s.query(OrderProposal).filter_by(status="pending")
+              .update({"status": "expired"}))
+        s.commit()
+    return {"status": daemon.kill_daemon(), "expired_pendings": n}
 
 
 @router.get("/daemon/status")
