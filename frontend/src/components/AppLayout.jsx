@@ -35,6 +35,7 @@ export default function AppLayout() {
           <NavLink to="/" end className={linkCls}>포트폴리오</NavLink>
           <NavLink to="/stocks" className={linkCls}>시장</NavLink>
           <NavLink to="/trading" className={linkCls}>전략 · 판단로그</NavLink>
+          <NavLink to="/lab" className={linkCls}>전략 연구소</NavLink>
           <NavLink to="/chat" className={linkCls}>AI 챗봇</NavLink>
         </nav>
         <div className="px-5 py-4 border-t border-ink-line">

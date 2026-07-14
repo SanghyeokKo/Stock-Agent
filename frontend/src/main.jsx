@@ -8,6 +8,7 @@ import DashboardPage from "./pages/DashboardPage.jsx";
 import TradingPage from "./pages/TradingPage.jsx";
 import StockPage from "./pages/StockPage.jsx";
 import ChatPage from "./pages/ChatPage.jsx";
+import LabPage from "./pages/LabPage.jsx";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchInterval: 15000, staleTime: 10000 } },
@@ -22,6 +23,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
             <Route path="/" element={<DashboardPage />} />
             <Route path="/stocks" element={<StockPage />} />
             <Route path="/trading" element={<TradingPage />} />
+            <Route path="/lab" element={<LabPage />} />
             <Route path="/chat" element={<ChatPage />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Route>

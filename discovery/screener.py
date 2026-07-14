@@ -1,0 +1,99 @@
+"""스크리닝 엔진 — 종목 유니버스에서 정량 기준으로 후보를 압축한다.
+
+원칙 유지: 모든 수치 계산·필터링은 순수 코드. LLM은 이 결과를 '읽기만' 한다.
+Stage D 1단계: 수천 종목 → 정량 필터 → 상위 N개 후보 (LLM 비용/환각 통제)
+"""
+from dataclasses import dataclass, field
+
+from db.database import SessionLocal
+from db.models import StockMaster
+
+
+@dataclass
+class ScreenCriteria:
+    """스크리닝 기준 — 전략 명세서에서 오는 값 (코드 하드코딩 금지)."""
+    market: str = "KOSPI"
+    max_candidates: int = 8          # LLM에 넘길 최종 후보 수 (비용 통제)
+    min_price: int = 3_000           # 동전주 배제
+    max_price: int = 2_000_000       # 1회 주문 상한 대비 현실적 가격
+    max_daily_change: float = 5.0    # 급등 종목 배제(추격 금지 원칙)
+    min_daily_change: float = -10.0  # 급락 종목 배제(하락 추세 회피)
+    exclude_held: bool = False       # 이미 보유한 종목 제외 여부
+
+
+@dataclass
+class Candidate:
+    symbol: str
+    name: str
+    price: float
+    change_rate: float
+    metrics: dict = field(default_factory=dict)
+    screen_reasons: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"symbol": self.symbol, "name": self.name, "price": self.price,
+                "change_rate": self.change_rate, "metrics": self.metrics,
+                "screen_reasons": self.screen_reasons}
+
+
+def _universe(criteria: ScreenCriteria, limit: int = 40) -> list[tuple[str, str]]:
+    """유니버스 후보 — 시세 조회는 비용이 크므로 사전 압축.
+
+    현 단계에서는 시가총액 순위 TR이 미검증이므로, 종목 마스터에서
+    거래가능 종목을 시장별로 추출한다. (거래대금 순위 TR 도입 시 이 함수만 교체)
+    """
+    with SessionLocal() as s:
+        rows = (s.query(StockMaster)
+                 .filter_by(market=criteria.market, is_tradable=True)
+                 .order_by(StockMaster.symbol)
+                 .limit(limit).all())
+        return [(r.symbol, r.name) for r in rows]
+
+
+def screen(criteria: ScreenCriteria, held_symbols: set[str] | None = None,
+           universe: list[tuple[str, str]] | None = None) -> list[Candidate]:
+    """정량 필터를 통과한 후보 목록 반환 (LLM 이전 단계)."""
+    import time
+
+    try:
+        from brokers.factory import get_quote_broker as gb
+    except ImportError:
+        from brokers.factory import get_broker as gb
+    broker = gb()
+    is_real = hasattr(broker, "_get")
+
+    held = held_symbols or set()
+    pool = universe or _universe(criteria)
+    candidates: list[Candidate] = []
+
+    for sym, name in pool:
+        if criteria.exclude_held and sym in held:
+            continue
+        try:
+            q = broker.get_domestic_quote(sym)
+        except Exception:
+            continue                       # 개별 실패는 건너뛴다 (전체는 살린다)
+        finally:
+            if is_real:
+                time.sleep(0.35)           # rate limit 완충
+
+        reasons = []
+        if not (criteria.min_price <= q.price <= criteria.max_price):
+            continue
+        if q.change_rate > criteria.max_daily_change:
+            continue                       # 급등 추격 금지 (기존 규칙과 일관)
+        if q.change_rate < criteria.min_daily_change:
+            continue
+        reasons.append(f"가격대 적정({q.price:,.0f}원)")
+        reasons.append(f"당일 등락 {q.change_rate:+.2f}% (필터 통과)")
+
+        candidates.append(Candidate(
+            symbol=sym, name=q.name or name, price=q.price,
+            change_rate=q.change_rate,
+            metrics={"price": q.price, "daily_change_pct": q.change_rate},
+            screen_reasons=reasons,
+        ))
+        if len(candidates) >= criteria.max_candidates:
+            break
+
+    return candidates

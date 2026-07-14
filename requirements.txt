@@ -36,4 +36,5 @@ sqlalchemy>=2.0
 psycopg2-binary>=2.9
 apscheduler>=3.10
 pytest>=8.0
+pykrx>=1.0.45
 # alembic>=1.13   # 스키마 안정화 후 마이그레이션 도입 시

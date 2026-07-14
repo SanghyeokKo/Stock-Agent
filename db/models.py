@@ -124,3 +124,46 @@ class AssetSnapshot(Base):
     cash: Mapped[int] = mapped_column(BigInteger)
     holdings: Mapped[list] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class StockMaster(Base):
+    """종목 마스터 — 검색·화이트리스트·유니버스의 단일 진실 공급원(SSOT).
+
+    LLM이 지어낸 종목코드를 차단하는 화이트리스트 역할도 겸한다.
+    """
+    __tablename__ = "stock_master"
+    symbol: Mapped[str] = mapped_column(String(20), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), index=True)
+    market: Mapped[str] = mapped_column(String(20), default="KOSPI")   # KOSPI|KOSDAQ
+    sector: Mapped[str] = mapped_column(String(50), default="")
+    is_tradable: Mapped[bool] = mapped_column(Boolean, default=True)   # 관리종목/거래정지 제외
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class StrategyProposal(Base):
+    """전략 변경 제안 — 종목 발굴(Stage D)과 대화형 학습이 함께 쓰는 승인 큐.
+
+    kind:
+      - target_change : 목표 비중 변경 (종목 발굴 결과)
+      - rule_add      : 규칙 추가 (대화형 학습 결과)
+      - rule_retire   : 규칙 은퇴
+    payload: kind별 구조화된 변경 내용 (승인 시 이것만 적용됨)
+    """
+    __tablename__ = "strategy_proposals"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(200))
+    payload: Mapped[dict] = mapped_column(JSONB)          # 실행되는 것은 이것뿐
+    rationale: Mapped[str] = mapped_column(Text, default="")       # 근거
+    counter_evidence: Mapped[str] = mapped_column(Text, default="")  # 반대 근거(필수)
+    evidence: Mapped[dict] = mapped_column(JSONB, default=dict)    # 스크리닝 수치/뉴스 URL
+    rag_verification: Mapped[dict] = mapped_column(JSONB, default=dict)  # 학습 내용 교차검증
+    impact_preview: Mapped[dict] = mapped_column(JSONB, default=dict)    # 승인 시 영향 시뮬
+    conflicts: Mapped[list] = mapped_column(JSONB, default=list)   # 기존 전략과 상충
+    source: Mapped[str] = mapped_column(String(20), default="discovery")  # discovery|chat
+    source_conversation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_statement: Mapped[str] = mapped_column(Text, default="")  # 대화 원문(참고용)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|rejected
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

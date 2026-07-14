@@ -33,6 +33,20 @@ export const endpoints = {
   daemonStart: () => api.post("/v1/trading/daemon/start").then((r) => r.data),
   daemonPause: () => api.post("/v1/trading/daemon/pause").then((r) => r.data),
   daemonKill: () => api.post("/v1/trading/daemon/kill").then((r) => r.data),
+  // Stage D: 전략 연구소
+  searchStocks: (q) =>
+    api.get("/v1/lab/stocks/search", { params: { q } }).then((r) => r.data),
+  discover: (market = "KOSPI") =>
+    api.post("/v1/lab/discover", { market }).then((r) => r.data),
+  learn: (message, conversationId) =>
+    api.post("/v1/lab/learn", { message, conversation_id: conversationId }).then((r) => r.data),
+  proposals: (status = "pending") =>
+    api.get("/v1/lab/proposals", { params: { status } }).then((r) => r.data),
+  approveProposalStrategy: (id, note = "") =>
+    api.post(`/v1/lab/proposals/${id}/approve`, { note }).then((r) => r.data),
+  rejectProposalStrategy: (id, note = "") =>
+    api.post(`/v1/lab/proposals/${id}/reject`, { note }).then((r) => r.data),
+
   // 챗봇 (Phase 1)
   chat: (message, threadId) =>
     api.post("/chat", { message, thread_id: threadId }).then((r) => r.data),
