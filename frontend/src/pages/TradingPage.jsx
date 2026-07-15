@@ -207,7 +207,19 @@ function TradeHistory() {
                 {t.symbol} <span className={t.side === "BUY" ? "text-up" : "text-down"}>{t.side}</span>
                 {" "}{t.filled_qty > 0 && t.filled_qty < t.qty
                   ? `${t.filled_qty}/${t.qty}` : t.qty}주
-                {t.filled_price && <span className="text-muted ml-1">@ {won(t.filled_price)}</span>}
+                {(t.filled_price || t.limit_price) && (
+                  <span className="text-muted ml-1">
+                    @ {won(t.filled_price || t.limit_price)}
+                    {!t.filled_price && t.limit_price && (
+                      <span className="text-[10px] ml-0.5">(주문가)</span>
+                    )}
+                  </span>
+                )}
+                {t.filled_price && t.qty && (
+                  <span className="text-muted ml-1.5 text-xs">
+                    = {won((t.filled_price) * (t.filled_qty || t.qty))}
+                  </span>
+                )}
               </span>
               <span className="flex items-center gap-2">
                 <span className={`text-xs ${cls}`}>{label}</span>

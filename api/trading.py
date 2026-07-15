@@ -214,10 +214,17 @@ def list_trades(limit: int = 20):
     """최근 주문/체결 내역."""
     with SessionLocal() as s:
         rows = (s.query(TradeLog).order_by(TradeLog.id.desc()).limit(limit).all())
+        # 주문가(limit_price)는 제안(proposal)에서 가져와 미체결 시에도 표시
+        prop_prices = {}
+        pids = [t.proposal_id for t in rows if t.proposal_id]
+        if pids:
+            for p in s.query(OrderProposal).filter(OrderProposal.id.in_(pids)).all():
+                prop_prices[p.id] = float(p.limit_price)
         return [{"id": t.id, "proposal_id": t.proposal_id,
                  "broker_order_id": t.broker_order_id, "symbol": t.symbol,
                  "side": t.side, "qty": t.qty, "filled_qty": t.filled_qty,
                  "filled_price": float(t.filled_price) if t.filled_price else None,
+                 "limit_price": prop_prices.get(t.proposal_id),
                  "status": t.status,
                  "last_checked_at": str(t.last_checked_at) if t.last_checked_at else None,
                  "created_at": str(t.created_at)} for t in rows]
