@@ -4,15 +4,19 @@ import { createChart, CrosshairMode } from "lightweight-charts";
 // 한국식 캔들: 상승 적색 / 하락 청색
 const UP = "#e0483d", DOWN = "#3d7de0";
 
-export default function CandleChart({ candles }) {
+export default function CandleChart({ candles, height }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const chart = createChart(containerRef.current, {
-      autoSize: true,
+    const el = containerRef.current;
+    const chart = createChart(el, {
+      // height가 주어지면 고정 크기, 아니면 autoSize (부모 높이를 확실히 상속)
+      ...(height
+        ? { width: el.clientWidth, height }
+        : { autoSize: true }),
       layout: {
         background: { color: "transparent" },
         textColor: "#8b95a5",
@@ -53,8 +57,19 @@ export default function CandleChart({ candles }) {
       chart.timeScale().fitContent();
     }
 
-    return () => chart.remove();
-  }, [candles]);
+    let ro;
+    if (height && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        chart.applyOptions({ width: el.clientWidth, height });
+      });
+      ro.observe(el);
+    }
+    return () => { ro?.disconnect(); chart.remove(); };
+  }, [candles, height]);
 
-  return <div ref={containerRef} className="w-full h-[380px]" />;
+  return (
+    <div ref={containerRef}
+         className={height ? "w-full" : "w-full h-[380px]"}
+         style={height ? { height } : undefined} />
+  );
 }

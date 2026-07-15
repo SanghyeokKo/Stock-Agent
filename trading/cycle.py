@@ -57,7 +57,26 @@ def collect_market_state() -> dict:
     from brokers.cash import get_cash_balance
     cash = get_cash_balance()
 
+    # ── Step A: 재무지표 (PER/PBR/ROE). 실패해도 사이클은 계속 (값 None → 규칙 미발동) ──
+    from brokers.fundamentals import get_fundamentals_batch, get_sector_per
+    symbols = list(quotes.keys())
+    try:
+        fundamentals = get_fundamentals_batch(symbols)
+    except Exception as e:
+        fundamentals = {}
+        print(f"[cycle] 재무지표 수집 실패(계속 진행): {e}")
+
+    sector_pers = {}
+    for sym, f in fundamentals.items():
+        try:
+            sp = get_sector_per(f.get("sector_code"))
+            if sp:
+                sector_pers[sym] = sp
+        except Exception:
+            pass
+
     return {"holdings": holdings, "quotes": quotes, "cash": cash,
+            "fundamentals": fundamentals, "sector_pers": sector_pers,
             "collected_at": datetime.now(timezone.utc).isoformat()}
 
 
@@ -95,6 +114,8 @@ def run_cycle(trigger: str = "manual") -> dict:
         signals = compute_signals(
             holdings=collected["holdings"], quotes=collected["quotes"],
             targets=strat.targets or {}, cash=collected["cash"],
+            fundamentals=collected.get("fundamentals"),
+            sector_pers=collected.get("sector_pers"),
         )
 
         # ── Step 4: LLM 분석 (실패해도 사이클은 계속 — analysis가 스텁 반환) ──
@@ -106,6 +127,14 @@ def run_cycle(trigger: str = "manual") -> dict:
                 signals["symbols"][st["symbol"]]["news_sentiment"] = st["sentiment"]
 
         rules = _load_active_rules(s)
+
+        # ── Step A: 휴면 규칙 진단 — 지표 값이 없어 '조용히 안 도는' 규칙을 드러낸다 ──
+        from strategy.metric_health import diagnose, dormant_rules
+        health = diagnose(rules, signals)
+        dormant = dormant_rules(health)
+        if dormant:
+            print(f"[cycle] ⚠️ 휴면 규칙(지표 값 없음): {dormant}")
+
         policy = build_orders(signals, rules, strat.params or {})
 
         # ── Step 4: LLM 거부권 (게이트 통과 판단만 반영) ──
@@ -164,7 +193,8 @@ def run_cycle(trigger: str = "manual") -> dict:
 
         s.add(DecisionLog(
             cycle_id=cycle_id, strategy_version=strat.version,
-            collected_data=collected, signals=signals, llm_analysis=llm,
+            collected_data=collected, signals=signals,
+            llm_analysis={**llm, "rule_health": health, "dormant_rules": dormant},
             policy_audit=policy.audit, risk_checks=risk_results,
             final_action=action, virtual_fills=virtual_fills,
         ))
@@ -173,4 +203,5 @@ def run_cycle(trigger: str = "manual") -> dict:
     return {"cycle_id": str(cycle_id), "final_action": action,
             "candidates": len(risk_results), "approved_virtual": len(virtual_fills),
             "proposals": proposal_ids, "executions": exec_results,
-            "llm_model": llm.get("model"), "cash": collected["cash"]}
+            "llm_model": llm.get("model"), "cash": collected["cash"],
+            "dormant_rules": dormant}

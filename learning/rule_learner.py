@@ -29,8 +29,27 @@ class DraftedRule(BaseModel):
     metric: str = Field(description="metric_registry에 있는 지표만")
     operator: Literal[">", ">=", "<", "<=", "=="]
     value: float
-    action_params: dict = Field(default_factory=dict)
+    # ── strict 모드는 자유형식 dict를 허용하지 않으므로 개별 필드로 분해 ──
+    sell_scope: Literal["full", "half"] = Field(
+        default="full", description="exit_trigger일 때 매도 비율 (전량/절반)")
+    max_weight_pct: float = Field(
+        default=0.0, description="position_limit일 때 비중 상한(%), 그 외 0")
     explanation: str = Field(description="이 규칙이 실제로 어떻게 동작하는지 한 문장")
+
+    def to_action_params(self) -> dict:
+        """rule_type에 맞는 action_params dict로 변환 (DB 저장용)."""
+        if self.rule_type == "exit_trigger":
+            return {"sell_scope": self.sell_scope}
+        if self.rule_type == "position_limit":
+            return {"max_weight_pct": self.max_weight_pct}
+        return {}
+
+
+class RuleFeedback(BaseModel):
+    """규칙의 실용성에 대한 LLM 의견 (막지는 않고 조언만)."""
+    practicality: Literal["good", "caution", "impractical"] = Field(
+        description="good=합리적, caution=주의 필요, impractical=실전에서 문제 소지")
+    comment: str = Field(description="한두 문장의 구체적 의견 (예: '이 기준이면 매수할 종목이 거의 없습니다')")
 
 
 def _llm():
@@ -39,13 +58,38 @@ def _llm():
     return ChatOpenAI(model=settings.MAIN_MODEL, temperature=0)
 
 
+def _get_rag_docs(claim: str):
+    """Phase 1 RAG 검색기 호출 — 프로젝트마다 함수명이 다를 수 있어 여러 경로를 시도."""
+    # 1) 흔한 이름들 순서대로 시도
+    import importlib
+    for module_name, attr in [
+        ("rag.pipeline", "get_retriever"),
+        ("rag.pipeline", "retriever"),
+        ("rag.retriever", "get_retriever"),
+        ("graph.nodes", "get_retriever"),
+    ]:
+        try:
+            mod = importlib.import_module(module_name)
+            obj = getattr(mod, attr, None)
+            if obj is None:
+                continue
+            retriever = obj() if callable(obj) else obj
+            return retriever.invoke(claim)
+        except Exception:
+            continue
+    raise RuntimeError("RAG 검색기를 찾지 못함 (rag.pipeline.get_retriever 등)")
+
+
 def _rag_verify(claim: str) -> dict:
-    """②단계: FinShibainu RAG로 학습 내용의 타당성 교차 검증 (Phase 1 자산 재사용)."""
+    """②단계: FinShibainu RAG로 학습 내용의 타당성 교차 검증 (Phase 1 자산 재사용).
+
+    RAG를 못 써도 학습은 계속된다 — status='unavailable'로 표시하고 넘어간다.
+    """
     try:
-        from rag.pipeline import get_retriever
-        docs = get_retriever().invoke(claim)
+        docs = _get_rag_docs(claim)
     except Exception as e:
-        return {"status": "unavailable", "note": f"RAG 조회 실패: {e}", "citations": []}
+        return {"status": "unavailable",
+                "note": f"자료 검증 생략 (RAG 미연결: {e})", "citations": []}
     if not docs:
         return {"status": "not_found", "note": "공신력 자료에서 관련 내용을 찾지 못함",
                 "citations": []}
@@ -67,32 +111,81 @@ def _rag_verify(claim: str) -> dict:
 
 
 def _impact_preview(rule: StrategyRule) -> dict:
-    """⑤단계: 최근 판단로그에 규칙을 가상 적용 — 승인 시 무엇이 달라지는가."""
+    """⑤단계: 최근 판단로그의 종목 시그널에 규칙을 가상 적용 — 승인 시 무엇이 달라지는가.
+
+    주문 후보(risk_checks)가 아니라 각 사이클의 '종목별 시그널'을 대상으로 평가한다.
+    (리밸런싱할 게 없어 주문 후보가 0이어도, 규칙이 어떤 종목에 발동하는지 보여준다.)
+    """
     from db.models import DecisionLog
     from strategy.rule_engine import rule_fires
+
+    metric = rule.conditions[0].metric if rule.conditions else None
 
     with SessionLocal() as s:
         logs = (s.query(DecisionLog).order_by(DecisionLog.id.desc()).limit(20).all())
 
-    affected, total_orders = 0, 0
+    # 해당 지표 값이 실제로 있는 가장 최근 사이클을 찾는다
+    latest = None
     for d in logs:
-        for rc in (d.risk_checks or []):
-            total_orders += 1
-            metrics = ((d.signals or {}).get("symbols", {}) or {}).get(rc["symbol"], {})
-            if rule.rule_type == "entry_filter" and rc["side"] == "BUY":
-                if rule_fires(rule, metrics):
-                    affected += 1
-            elif rule.rule_type == "exit_trigger" and rule_fires(rule, metrics):
-                affected += 1
+        syms = (d.signals or {}).get("symbols", {}) or {}
+        if any(m.get(metric) is not None for m in syms.values()):
+            latest = d
+            break
+
+    if latest is None:
+        return {
+            "window": "최근 판단로그", "examined": 0, "affected": 0, "no_data": True,
+            "summary": (f"최근 판단 기록에 '{metric}' 지표 값이 없어 미리보기를 계산할 수 "
+                        "없습니다. 사이클을 실행하면 지표가 채워집니다."),
+        }
+
+    syms = (latest.signals or {}).get("symbols", {}) or {}
+    examined = affected = 0
+    fired = []
+    for sym, m in syms.items():
+        if m.get(metric) is None:
+            continue
+        examined += 1
+        if rule_fires(rule, m):
+            affected += 1
+            fired.append(sym)
+
+    verb = {"entry_filter": "매수 제외 대상", "exit_trigger": "매도 트리거 발동",
+            "position_limit": "비중 상한 적용", "veto": "전체 정지 조건"}.get(
+        rule.rule_type, "영향")
 
     return {
-        "window": f"최근 판단로그 {len(logs)}건",
-        "orders_examined": total_orders,
-        "orders_affected": affected,
-        "summary": (f"이 규칙이 활성화되어 있었다면 최근 주문 후보 {total_orders}건 중 "
-                    f"{affected}건이 영향을 받았을 것입니다."
-                    if total_orders else "비교할 판단 기록이 아직 없습니다."),
+        "window": f"최근 사이클(v{latest.strategy_version})의 관측 종목",
+        "examined": examined, "affected": affected, "fired_symbols": fired,
+        "summary": (
+            f"'{metric}' 값이 있는 종목 {examined}개 중 {affected}개가 이 규칙의 {verb}입니다"
+            + (f" ({', '.join(fired)})" if fired else "") + "."
+            if examined else "평가 가능한 종목이 없습니다."),
     }
+
+
+def _rule_feedback(draft: "DraftedRule", metric_desc: str) -> dict:
+    """규칙의 실전 실용성에 대한 LLM 조언. 실패해도 학습은 계속(빈 피드백)."""
+    try:
+        fb: RuleFeedback = _llm().with_structured_output(
+            RuleFeedback, method="json_schema", strict=True
+        ).invoke([
+            ("system",
+             "너는 퀀트 전략 리뷰어다. 제안된 매매 규칙이 '실전에서 실용적인지'만 "
+             "간단히 평가하라. 규칙을 막는 것이 아니라 조언하는 역할이다.\n"
+             "예: 'PER 3 이하만 매수' → impractical, '한국 시장에서 PER 3 이하 종목은 "
+             "거의 없어 매수 기회가 사실상 사라집니다.'\n"
+             "예: 'PER 30 초과 매수 제외' → good, '고평가 회피의 합리적 기준입니다.'\n"
+             "한국어로, 한두 문장으로 답하라."),
+            ("user",
+             f"규칙: {draft.name}\n"
+             f"조건: {draft.metric} {draft.operator} {draft.value}\n"
+             f"유형: {draft.rule_type}\n동작: {draft.explanation}\n\n"
+             f"[참고 — 지표 설명]\n{metric_desc}"),
+        ])
+        return fb.model_dump()
+    except Exception:
+        return {"practicality": "unknown", "comment": ""}
 
 
 def learn_from_message(message: str, conversation_id: Optional[str] = None) -> dict:
@@ -146,8 +239,9 @@ def learn_from_message(message: str, conversation_id: Optional[str] = None) -> d
              "rule_type 의미: entry_filter=조건 충족 시 매수 후보에서 제외 | "
              "exit_trigger=조건 충족 시 매도 | position_limit=비중 상한 | "
              "veto=조건 충족 시 전체 주문 중단.\n"
-             "exit_trigger면 action_params에 {\"sell_scope\": \"full\"} 을, "
-             "position_limit이면 {\"max_weight_pct\": 숫자} 를 넣어라."),
+             "exit_trigger면 sell_scope를 full 또는 half로 지정하라. "
+             "position_limit이면 max_weight_pct에 상한 비중을 넣어라. "
+             "그 외에는 기본값을 유지하라."),
             ("user", f"사용자 지식: {extracted.claim}\n원문: {message}"),
         ])
     except Exception as e:
@@ -158,7 +252,7 @@ def learn_from_message(message: str, conversation_id: Optional[str] = None) -> d
         name=draft.name, rule_type=draft.rule_type,
         conditions=[{"metric": draft.metric, "operator": draft.operator,
                      "value": draft.value}],
-        action_params=draft.action_params,
+        action_params=draft.to_action_params(),
         source="user_learning", user_statement=message,
         source_conversation_id=conversation_id,
     )
@@ -178,6 +272,9 @@ def learn_from_message(message: str, conversation_id: Optional[str] = None) -> d
         active_count = len(existing)
     conflicts = find_conflicts(rule, existing)
 
+    # ── LLM 실용성 피드백 (막지 않고 조언만) ──
+    feedback = _rule_feedback(draft, metric_desc)
+
     # ── ⑤ 영향 시뮬레이션 ──
     impact = _impact_preview(rule)
 
@@ -195,6 +292,7 @@ def learn_from_message(message: str, conversation_id: Optional[str] = None) -> d
                               else "공신력 자료에서 확인되지 않음 — 검증 필요"),
             rag_verification=rag,
             impact_preview=impact,
+            evidence={"llm_feedback": feedback},
             conflicts=conflicts,
             source="chat",
             source_conversation_id=conversation_id,
@@ -206,6 +304,7 @@ def learn_from_message(message: str, conversation_id: Optional[str] = None) -> d
 
     return {"ok": True, "proposal_id": pid, "title": draft.name,
             "explanation": draft.explanation, "rag": rag,
+            "feedback": feedback,
             "conflicts": conflicts, "impact": impact,
             "active_rule_count": active_count,
             "warning": ("활성 규칙이 10개에 도달했습니다 — 승인하려면 기존 규칙을 "

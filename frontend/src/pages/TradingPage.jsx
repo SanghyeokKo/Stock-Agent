@@ -305,6 +305,7 @@ export default function TradingPage() {
   const strategy = useQuery({ queryKey: ["strategy"], queryFn: endpoints.strategy });
   const rules = useQuery({ queryKey: ["rules"], queryFn: () => endpoints.rules("active") });
   const decisions = useQuery({ queryKey: ["decisions"], queryFn: () => endpoints.decisions(10) });
+  const health = useQuery({ queryKey: ["ruleHealth"], queryFn: endpoints.ruleHealth });
   const s = strategy.data;
 
   return (
@@ -343,18 +344,44 @@ export default function TradingPage() {
             ) : <div className="text-muted text-sm">—</div>}
           </Card>
 
-          <Card title={`활성 규칙 (${rules.data?.length ?? 0})`}>
+          <Card title={`활성 규칙 (${rules.data?.length ?? 0})`} right={
+            health.data?.dormant?.length ? (
+              <span className="text-[10px] text-up">⚠ 휴면 {health.data.dormant.length}</span>
+            ) : null
+          }>
             <ul className="space-y-2 text-sm">
-              {(rules.data || []).map((r) => (
-                <li key={r.rule_id} className="flex items-center justify-between">
-                  <span>{r.name}</span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-paper text-muted">
-                    {r.rule_type}
-                  </span>
-                </li>
-              ))}
+              {(rules.data || []).map((r) => {
+                const isDormant = (health.data?.dormant || []).includes(r.name);
+                return (
+                  <li key={r.rule_id} className="flex items-center justify-between gap-2">
+                    <span className={isDormant ? "text-muted" : ""}>
+                      {r.name}
+                      {isDormant && (
+                        <span className="ml-1.5 text-[10px] text-up" title="지표 값이 없어 발동하지 않습니다">
+                          ⚠ 휴면
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-paper text-muted shrink-0">
+                      {r.rule_type}
+                    </span>
+                  </li>
+                );
+              })}
               {!rules.data?.length && <li className="text-muted">활성 규칙 없음</li>}
             </ul>
+            {health.data?.dormant?.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-ink-line text-[11px] text-up">
+                ⚠ 휴면 규칙은 필요한 지표 값을 구하지 못해 <b>실제로 발동하지 않습니다.</b>
+                {Object.values(health.data.detail || {})
+                  .filter((d) => !d.available)
+                  .map((d, i) => (
+                    <div key={i} className="text-muted mt-1">
+                      · {d.name}: {d.dormant_reason}
+                    </div>
+                  ))}
+              </div>
+            )}
           </Card>
         </div>
 

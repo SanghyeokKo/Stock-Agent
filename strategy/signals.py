@@ -13,9 +13,17 @@ def compute_signals(
     cash: float,
     last_trade_days: Optional[dict[str, int]] = None,
     market_daily_change_pct: float = 0.0,
+    fundamentals: Optional[dict[str, dict]] = None,   # {symbol: {per, pbr, roe, ...}}
+    sector_pers: Optional[dict[str, float]] = None,   # {symbol: 업종평균PER}
 ) -> dict:
-    """종목별/포트폴리오 시그널 계산. 반환: {"symbols": {...}, "portfolio": {...}}"""
+    """종목별/포트폴리오 시그널 계산. 반환: {"symbols": {...}, "portfolio": {...}}
+
+    fundamentals가 주어지면 per/pbr/roe/per_vs_sector 지표가 채워진다.
+    값이 없으면 None → 해당 지표를 쓰는 규칙은 발동하지 않는다 (보수적 기본값).
+    """
     last_trade_days = last_trade_days or {}
+    fundamentals = fundamentals or {}
+    sector_pers = sector_pers or {}
     held = {h["symbol"]: h for h in holdings}
 
     stock_value = sum(h["quantity"] * h["current_price"] for h in holdings)
@@ -28,6 +36,9 @@ def compute_signals(
         value = h["quantity"] * h["current_price"] if h else 0.0
         weight = (value / total_asset * 100) if total_asset > 0 else 0.0
         target = targets.get(sym, 0.0)
+        f = fundamentals.get(sym) or {}
+        per = f.get("per")
+        sector_per = sector_pers.get(sym)
         symbols[sym] = {
             "current_price": cur_price,
             "quantity": h["quantity"] if h else 0,
@@ -40,6 +51,12 @@ def compute_signals(
             ),
             "daily_change_pct": (quotes.get(sym) or {}).get("change_rate"),
             "days_since_last_trade": last_trade_days.get(sym),
+            # ── 재무지표 (Step A) — 없으면 None → 해당 규칙 미발동 ──
+            "per": per,
+            "pbr": f.get("pbr"),
+            "roe": f.get("roe"),
+            "per_vs_sector": (round(per / sector_per, 2)
+                              if (per and sector_per) else None),
         }
 
     portfolio = {

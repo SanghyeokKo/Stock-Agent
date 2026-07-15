@@ -19,6 +19,11 @@ class ScreenCriteria:
     max_daily_change: float = 5.0    # 급등 종목 배제(추격 금지 원칙)
     min_daily_change: float = -10.0  # 급락 종목 배제(하락 추세 회피)
     exclude_held: bool = False       # 이미 보유한 종목 제외 여부
+    # ── Step A: 밸류에이션 필터 (None이면 해당 필터 미적용) ──
+    max_per: float | None = 30.0     # 고평가 배제
+    min_per: float | None = 3.0      # 이상치(적자전환 등) 배제
+    max_pbr: float | None = 5.0
+    require_fundamentals: bool = True  # 지표를 못 구한 종목은 후보에서 제외
 
 
 @dataclass
@@ -87,10 +92,31 @@ def screen(criteria: ScreenCriteria, held_symbols: set[str] | None = None,
         reasons.append(f"가격대 적정({q.price:,.0f}원)")
         reasons.append(f"당일 등락 {q.change_rate:+.2f}% (필터 통과)")
 
+        # ── Step A: 밸류에이션 필터 ──
+        from brokers.fundamentals import get_fundamentals
+        f = get_fundamentals(sym)
+        if is_real:
+            time.sleep(0.35)
+        per, pbr = f.get("per"), f.get("pbr")
+
+        if criteria.require_fundamentals and per is None:
+            continue                       # 지표를 못 구한 종목은 판단 근거 부족 → 제외
+        if criteria.max_per is not None and per is not None and per > criteria.max_per:
+            continue
+        if criteria.min_per is not None and per is not None and per < criteria.min_per:
+            continue
+        if criteria.max_pbr is not None and pbr is not None and pbr > criteria.max_pbr:
+            continue
+        if per is not None:
+            reasons.append(f"PER {per}")
+        if pbr is not None:
+            reasons.append(f"PBR {pbr}")
+
         candidates.append(Candidate(
             symbol=sym, name=q.name or name, price=q.price,
             change_rate=q.change_rate,
-            metrics={"price": q.price, "daily_change_pct": q.change_rate},
+            metrics={"price": q.price, "daily_change_pct": q.change_rate,
+                     "per": per, "pbr": pbr, "roe": f.get("roe")},
             screen_reasons=reasons,
         ))
         if len(candidates) >= criteria.max_candidates:

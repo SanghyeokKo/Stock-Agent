@@ -15,7 +15,13 @@ class ApplyError(Exception):
     pass
 
 
-def apply_proposal(proposal_id: int, note: str = "") -> dict:
+def apply_proposal(proposal_id: int, note: str = "",
+                   overrides: dict | None = None) -> dict:
+    """승인된 제안을 전략에 반영.
+
+    overrides: {symbol: weight_pct} — 종목 편입 제안 승인 시 사람이 비중을 직접 조정.
+    """
+    overrides = overrides or {}
     with SessionLocal() as s:
         p = s.get(StrategyProposal, proposal_id)
         if not p:
@@ -28,7 +34,13 @@ def apply_proposal(proposal_id: int, note: str = "") -> dict:
             raise ApplyError("활성 전략 없음")
 
         if p.kind == "target_change":
-            after = p.payload.get("targets_after") or {}
+            after = dict(p.payload.get("targets_after") or {})
+            # ── 사람이 조정한 비중으로 덮어쓰기 (0이면 편입 취소) ──
+            for sym, w in overrides.items():
+                if w <= 0:
+                    after.pop(sym, None)
+                else:
+                    after[sym] = round(float(w), 1)
             if sum(after.values()) > 95:
                 raise ApplyError("주식 목표비중 합계가 95%를 초과 — 현금 여력 부족")
             strat.targets = after

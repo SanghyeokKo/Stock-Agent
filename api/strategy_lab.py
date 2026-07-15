@@ -72,12 +72,13 @@ def list_proposals(status: str = "pending"):
 
 class DecisionBody(BaseModel):
     note: str = ""
+    overrides: dict[str, float] | None = None   # {symbol: 조정된 비중%}
 
 
 @router.post("/proposals/{proposal_id}/approve")
 def approve(proposal_id: int, body: DecisionBody):
     try:
-        return apply_proposal(proposal_id, body.note)
+        return apply_proposal(proposal_id, body.note, body.overrides)
     except ApplyError as e:
         raise HTTPException(409, str(e))
 

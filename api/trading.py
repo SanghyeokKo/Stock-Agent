@@ -241,6 +241,19 @@ def cycle_run():
     return run_cycle(trigger="manual")
 
 
+@router.get("/rule-health")
+def rule_health():
+    """활성 규칙의 지표 가용성 — '조용히 안 도는 규칙'을 UI에 경고하기 위함."""
+    with SessionLocal() as s:
+        last = (s.query(DecisionLog).order_by(DecisionLog.id.desc()).first())
+        if not last:
+            return {"available": True, "dormant": [], "note": "판단 기록 없음"}
+        llm = last.llm_analysis or {}
+        return {"dormant": llm.get("dormant_rules", []),
+                "detail": llm.get("rule_health", {}),
+                "checked_at": str(last.created_at)}
+
+
 @router.get("/decisions")
 def decisions(limit: int = 10):
     with SessionLocal() as s:

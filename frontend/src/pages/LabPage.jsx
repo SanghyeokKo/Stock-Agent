@@ -2,18 +2,129 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endpoints } from "../api/client.js";
 import { Card } from "../components/Card.jsx";
-import { signColor } from "../lib/format.js";
+import CandleChart from "../components/CandleChart.jsx";
+import { won, pct, signColor } from "../lib/format.js";
+
+/* ── 활성 규칙 한 줄 (삭제 버튼 포함) ──────────── */
+function RuleRow({ rule }) {
+  const qc = useQueryClient();
+  const retire = useMutation({
+    mutationFn: () => endpoints.retireRule(rule.rule_id, "사용자 삭제"),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["rules"] });
+      qc.invalidateQueries({ queryKey: ["strategy"] });
+    },
+  });
+  return (
+    <li className="flex items-center justify-between text-sm group">
+      <span className="flex items-center gap-2">
+        <span className="h-1.5 w-1.5 rounded-full bg-down" />
+        {rule.name}
+      </span>
+      <span className="flex items-center gap-2">
+        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-paper text-muted">
+          {rule.rule_type}
+        </span>
+        <button
+          onClick={() => {
+            if (window.confirm(`'${rule.name}' 규칙을 삭제(은퇴)할까요?`)) retire.mutate();
+          }}
+          disabled={retire.isPending}
+          className="text-muted hover:text-up text-xs opacity-0 group-hover:opacity-100
+                     transition disabled:opacity-40"
+          title="규칙 삭제">
+          ✕
+        </button>
+      </span>
+    </li>
+  );
+}
+
+/* ── 현재 전략 상태 (활성 규칙 + 목표비중) ─────── */
+function StrategyStatus() {
+  const rules = useQuery({ queryKey: ["rules"], queryFn: () => endpoints.rules("active") });
+  const strategy = useQuery({ queryKey: ["strategy"], queryFn: endpoints.strategy });
+  const s = strategy.data;
+  const list = rules.data || [];
+  return (
+    <Card title="현재 전략 상태" right={
+      <span className="text-[11px] text-muted font-mono">v{s?.version ?? "—"} · {s?.mode ?? "—"}</span>
+    }>
+      <div className="text-xs text-muted mb-1.5">목표 비중</div>
+      <div className="flex flex-wrap gap-1.5 mb-4">
+        {s?.targets && Object.entries(s.targets).map(([sym, w]) => (
+          <span key={sym} className="px-2 py-1 rounded bg-paper font-mono tabular text-xs">
+            {sym} {w}%
+          </span>
+        ))}
+        <span className="px-2 py-1 rounded bg-ink text-muted font-mono tabular text-xs">
+          현금 {s?.targets ? 100 - Object.values(s.targets).reduce((a, b) => a + b, 0) : "—"}%
+        </span>
+      </div>
+      <div className="text-xs text-muted mb-1.5">활성 규칙 ({list.length}/10)</div>
+      <ul className="space-y-1.5">
+        {list.map((r) => (
+          <RuleRow key={r.rule_id} rule={r} />
+        ))}
+        {!list.length && <li className="text-muted text-sm">활성 규칙 없음</li>}
+      </ul>
+    </Card>
+  );
+}
+
+/* ── 편입 후보 종목 차트 (제안 카드 안에서 사용) ── */
+function PickChart({ symbol, name }) {
+  const quote = useQuery({
+    queryKey: ["quote", symbol], queryFn: () => endpoints.quote(symbol),
+  });
+  const candles = useQuery({
+    queryKey: ["candles", symbol], queryFn: () => endpoints.candles(symbol, 60),
+    staleTime: 60_000,
+  });
+  const q = quote.data;
+  return (
+    <div className="border border-ink-line rounded-lg p-3 bg-ink">
+      <div className="flex items-baseline justify-between mb-2">
+        <span className="text-sm">{name} <span className="font-mono text-muted">{symbol}</span></span>
+        {q && (
+          <span className="text-sm tabular">
+            {won(q.price)} <span className={signColor(q.change_rate)}>{pct(q.change_rate)}</span>
+          </span>
+        )}
+      </div>
+      <div className="h-[180px] overflow-hidden relative">
+        {candles.isLoading && <div className="h-full flex items-center justify-center text-muted text-xs">차트 로딩…</div>}
+        {candles.error && <div className="h-full flex items-center justify-center text-up text-xs">차트 조회 실패</div>}
+        {candles.data && <CandleChart candles={candles.data} height={180} />}
+      </div>
+    </div>
+  );
+}
 
 /* ── 전략 제안 카드 (발굴/학습 공통) ───────────── */
 function ProposalCard({ p }) {
   const qc = useQueryClient();
+  // 종목 편입 제안이면 각 종목 비중을 편집 가능하게 초기화
+  const initialWeights = {};
+  if (p.kind === "target_change") {
+    (p.payload?.picks || []).forEach((pick) => {
+      initialWeights[pick.symbol] = pick.proposed_weight_pct;
+    });
+  }
+  const [weights, setWeights] = useState(initialWeights);
+
   const done = () => {
     qc.invalidateQueries({ queryKey: ["proposals"] });
     qc.invalidateQueries({ queryKey: ["strategy"] });
     qc.invalidateQueries({ queryKey: ["rules"] });
   };
   const approve = useMutation({
-    mutationFn: () => endpoints.approveProposalStrategy(p.id), onSuccess: done,
+    mutationFn: () =>
+      endpoints.approveProposalStrategy(
+        p.id, "",
+        p.kind === "target_change" ? weights : null
+      ),
+    onSuccess: done,
   });
   const reject = useMutation({
     mutationFn: (note) => endpoints.rejectProposalStrategy(p.id, note), onSuccess: done,
@@ -60,6 +171,14 @@ function ProposalCard({ p }) {
             {rag.note && <span className="text-muted ml-1.5">— {rag.note}</span>}
           </div>
         )}
+        {p.evidence?.llm_feedback?.comment && (
+          <div className={`px-2 py-1.5 rounded border ${
+            p.evidence.llm_feedback.practicality === "impractical" ? "border-up/40 text-up"
+              : p.evidence.llm_feedback.practicality === "caution" ? "border-gold/40 text-gold"
+              : "border-down/40 text-down"}`}>
+            🤖 {p.evidence.llm_feedback.comment}
+          </div>
+        )}
       </div>
 
       {/* 영향 미리보기 */}
@@ -91,8 +210,45 @@ function ProposalCard({ p }) {
               )}
             </>
           ) : (
-            <div>{p.impact_preview.summary}</div>
+            <div className={p.impact_preview.no_data ? "text-muted" : ""}>
+              {p.impact_preview.summary}
+            </div>
           )}
+        </div>
+      )}
+
+      {/* 종목 편입 제안이면 비중 조정 + 후보 종목 차트 */}
+      {p.kind === "target_change" && p.payload?.picks?.length > 0 && (
+        <div className="mt-3 grid gap-3">
+          {p.payload.picks.map((pick) => {
+            const nm = (p.evidence?.candidates || []).find(
+              (c) => c.symbol === pick.symbol)?.name || pick.symbol;
+            const w = weights[pick.symbol] ?? pick.proposed_weight_pct;
+            return (
+              <div key={pick.symbol}>
+                <div className="flex items-center gap-3 mb-1.5">
+                  <span className="text-sm flex-1">{nm} <span className="font-mono text-muted">{pick.symbol}</span></span>
+                  <input type="range" min="0" max="30" step="0.5" value={w}
+                    onChange={(e) => setWeights({ ...weights, [pick.symbol]: parseFloat(e.target.value) })}
+                    className="w-32 accent-gold" />
+                  <div className="flex items-center gap-1">
+                    <input type="number" min="0" max="30" step="0.5" value={w}
+                      onChange={(e) => setWeights({ ...weights, [pick.symbol]: parseFloat(e.target.value) || 0 })}
+                      className="w-14 bg-paper border border-ink-line rounded px-1.5 py-0.5 text-xs tabular text-right" />
+                    <span className="text-xs text-muted">%</span>
+                  </div>
+                </div>
+                {w <= 0 && <div className="text-[11px] text-up mb-1">비중 0% — 이 종목은 편입에서 제외됩니다</div>}
+                <PickChart symbol={pick.symbol} name={nm} />
+              </div>
+            );
+          })}
+          <div className="text-xs text-muted">
+            조정 후 주식 비중 합계 ~{
+              (Object.entries(weights).reduce((a, [, v]) => a + v, 0) +
+               Object.entries(p.impact_preview?.before || {}).reduce((a, [, v]) => a + v, 0)).toFixed(1)
+            }%
+          </div>
         </div>
       )}
 
@@ -170,7 +326,10 @@ function LearnPanel() {
   const learn = useMutation({
     mutationFn: () => endpoints.learn(text),
     onSuccess: (d) => {
-      if (d.ok) { setText(""); qc.invalidateQueries({ queryKey: ["proposals"] }); }
+      if (d?.ok) {
+        setText("");
+        qc.invalidateQueries({ queryKey: ["proposals"] });
+      }
     },
   });
   const r = learn.data;
@@ -208,9 +367,21 @@ function LearnPanel() {
         ))}
       </div>
 
+      {/* 네트워크/서버 에러 */}
+      {learn.isError && (
+        <div className="mt-3 text-xs text-up border border-up/40 rounded p-3">
+          ❌ 요청 실패: {learn.error?.response?.data?.detail || learn.error?.message}
+          <div className="text-muted mt-1">
+            OpenAI API 키가 유효한지, 서버가 실행 중인지 확인하세요.
+          </div>
+        </div>
+      )}
+
+      {/* ok:false — 되물음 / 미지원 / 규칙 아님 / 서버측 에러 */}
       {r && !r.ok && (
         <div className="mt-3 text-xs border border-ink-line rounded p-3">
-          <div className="text-muted">{r.message}</div>
+          {r.claim && <div className="mb-1">인식한 내용: <span className="text-white">{r.claim}</span></div>}
+          <div className="text-muted">{r.message || r.error || "규칙으로 변환하지 못했습니다."}</div>
           {r.questions?.length > 0 && (
             <ul className="mt-1.5 list-disc list-inside text-gold">
               {r.questions.map((q, i) => <li key={i}>{q}</li>)}
@@ -223,9 +394,31 @@ function LearnPanel() {
           )}
         </div>
       )}
+
+      {/* 성공 */}
       {r?.ok && (
-        <div className="mt-3 text-xs text-down">
-          ✅ 규칙 제안 생성됨 — 아래 승인 큐에서 검토하세요.
+        <div className="mt-3 text-xs border border-down/40 rounded p-3">
+          <div className="text-down">✅ 규칙 제안 생성됨 — 아래 승인 큐에서 검토 후 승인하세요.</div>
+          <div className="mt-1.5 text-muted">
+            <b className="text-white">{r.title}</b> · {r.explanation}
+          </div>
+          {r.rag?.note && (
+            <div className="mt-1 text-muted">📚 {r.rag.note}</div>
+          )}
+          {r.feedback?.comment && (
+            <div className={`mt-1.5 px-2 py-1.5 rounded border ${
+              r.feedback.practicality === "impractical" ? "border-up/40 text-up"
+                : r.feedback.practicality === "caution" ? "border-gold/40 text-gold"
+                : "border-down/40 text-down"}`}>
+              🤖 {r.feedback.practicality === "impractical" ? "실용성 낮음"
+                  : r.feedback.practicality === "caution" ? "주의" : "합리적"}
+              {" — "}{r.feedback.comment}
+            </div>
+          )}
+          {r.conflicts?.length > 0 && (
+            <div className="mt-1 text-up">⚠ 상충: {r.conflicts.join(" / ")}</div>
+          )}
+          {r.warning && <div className="mt-1 text-up">⚠ {r.warning}</div>}
         </div>
       )}
     </Card>
@@ -248,6 +441,7 @@ export default function LabPage() {
       </header>
 
       <div className="grid gap-6">
+        <StrategyStatus />
         <div className="grid md:grid-cols-2 gap-6 items-start">
           <DiscoveryPanel />
           <LearnPanel />

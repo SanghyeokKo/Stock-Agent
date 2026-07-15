@@ -17,6 +17,7 @@ export const endpoints = {
   strategy: () => api.get("/v1/trading/strategy").then((r) => r.data),
   rules: (status) =>
     api.get("/v1/trading/rules", { params: { status } }).then((r) => r.data),
+  ruleHealth: () => api.get("/v1/trading/rule-health").then((r) => r.data),
   decisions: (limit = 10) =>
     api.get("/v1/trading/decisions", { params: { limit } }).then((r) => r.data),
   daemonStatus: () => api.get("/v1/trading/daemon/status").then((r) => r.data),
@@ -42,8 +43,10 @@ export const endpoints = {
     api.post("/v1/lab/learn", { message, conversation_id: conversationId }).then((r) => r.data),
   proposals: (status = "pending") =>
     api.get("/v1/lab/proposals", { params: { status } }).then((r) => r.data),
-  approveProposalStrategy: (id, note = "") =>
-    api.post(`/v1/lab/proposals/${id}/approve`, { note }).then((r) => r.data),
+  approveProposalStrategy: (id, note = "", overrides = null) =>
+    api.post(`/v1/lab/proposals/${id}/approve`, { note, overrides }).then((r) => r.data),
+  retireRule: (ruleId, note = "") =>
+    api.post(`/v1/trading/rules/${ruleId}/retire`, null, { params: { note } }).then((r) => r.data),
   rejectProposalStrategy: (id, note = "") =>
     api.post(`/v1/lab/proposals/${id}/reject`, { note }).then((r) => r.data),
 
