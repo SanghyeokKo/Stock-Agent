@@ -119,9 +119,11 @@ def execute_proposal(proposal_id: int, decided_by: str = "user") -> dict:
             if hasattr(order_broker, "_get"):          # KIS
                 data = _submit_kis(order_broker, p.side, p.symbol, p.qty, p.limit_price)
                 order_no = (data.get("output") or {}).get("ODNO", "")
+                # 지정가 주문은 주문가 근처에서 체결되므로 주문가를 잠정 체결가로 기록.
+                # 이후 reconcile이 실제 체결가를 조회하면 덮어쓴다. (실현손익 즉시 계산 가능)
                 log = TradeLog(proposal_id=p.id, broker_order_id=order_no,
                                symbol=p.symbol, side=p.side, qty=p.qty,
-                               filled_price=None, status="submitted",
+                               filled_price=p.limit_price, status="submitted",
                                raw_response=data)
             else:                                       # mock: 가상 체결
                 log = TradeLog(proposal_id=p.id, broker_order_id=f"MOCK-{p.id}",
