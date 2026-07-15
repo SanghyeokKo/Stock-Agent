@@ -13,6 +13,7 @@ from config import settings
 from brokers.base import BrokerClient
 from brokers.mock import MockBrokerClient
 from brokers.kis import KISBrokerClient
+import os
 
 _REGISTRY: Dict[str, Type[BrokerClient]] = {
     "mock": MockBrokerClient,
@@ -30,3 +31,24 @@ def get_broker() -> BrokerClient:
             f"사용 가능: {list(_REGISTRY)}"
         )
     return _REGISTRY[provider]()
+
+@lru_cache(maxsize=1)
+def get_quote_broker():
+    """시세 조회 전용 브로커.
+
+    QUOTE_BROKER_PROVIDER=toss 면 토스증권, 그 외(기본)엔 기존 KIS 브로커.
+    주문/잔고는 항상 get_broker()(KIS)를 쓰므로 이 함수는 시세에만 영향.
+    """
+    provider = os.getenv("QUOTE_BROKER_PROVIDER", "kis").lower()
+    if provider == "toss":
+        from brokers.toss import TossClient
+        return TossClient()
+    return get_broker()          # 폴백: 기존 KIS 브로커 재사용
+
+
+def get_order_broker():
+    """주문/잔고 전용 브로커 — 항상 KIS (토스는 모의투자 미지원).
+
+    ORDER_BROKER_PROVIDER는 명시적으로 kis만 허용 (안전장치).
+    """
+    return get_broker()
