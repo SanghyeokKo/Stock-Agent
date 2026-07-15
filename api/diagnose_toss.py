@@ -39,4 +39,11 @@ def diagnose_toss():
     except Exception as e:
         result["errors"].append(f"캔들/등락률 실패: {e}")
 
+    # 4) 종목명 조회 (하이브리드)
+    try:
+        names = c._resolve_names(["005930", "000660"])
+        result["names"] = names
+    except Exception as e:
+        result["errors"].append(f"종목명 조회 실패: {e}")
+
     return {"ok": not result["errors"], **result}

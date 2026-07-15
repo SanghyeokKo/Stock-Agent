@@ -128,6 +128,80 @@ class TossClient:
             return None
         return round((price - prev) / prev * 100, 2)
 
+    # ── 종목명 (하이브리드: DB 우선, 없으면 토스 API + DB 캐싱) ──
+    def _resolve_names(self, symbols: list[str]) -> dict[str, str]:
+        """종목명을 채운다. stock_master(DB) 우선, 없는 것만 토스 API로 조회 후 DB 저장.
+
+        1) DB에서 아는 이름 조회 (빠름)
+        2) 모르는 종목만 토스 /api/v1/stocks 로 조회 (최대 200개 일괄)
+        3) 새로 안 이름은 stock_master에 upsert → 다음부턴 DB에서 해결
+        """
+        names: dict[str, str] = {sym: sym for sym in symbols}   # 기본값=코드
+        if not symbols:
+            return names
+
+        try:
+            from db.database import SessionLocal
+            from db.models import StockMaster
+        except Exception:
+            return names   # DB 없으면 코드 그대로
+
+        unknown: list[str] = []
+        with SessionLocal() as s:
+            rows = (s.query(StockMaster)
+                     .filter(StockMaster.symbol.in_(symbols)).all())
+            known = {r.symbol: r.name for r in rows}
+            for sym in symbols:
+                if sym in known and known[sym]:
+                    names[sym] = known[sym]
+                else:
+                    unknown.append(sym)
+
+        if not unknown:
+            return names
+
+        # DB에 없는 종목만 토스 API로 조회
+        try:
+            fetched = self._fetch_stock_info(unknown)   # {symbol: {name, market}}
+        except Exception:
+            fetched = {}
+
+        if fetched:
+            with SessionLocal() as s:
+                for sym, info in fetched.items():
+                    nm = info.get("name") or sym
+                    names[sym] = nm
+                    row = s.get(StockMaster, sym)
+                    if row:
+                        if not row.name or row.name == sym:
+                            row.name = nm
+                    else:
+                        s.add(StockMaster(symbol=sym, name=nm,
+                                          market=info.get("market", "KOSPI"),
+                                          is_tradable=True))
+                s.commit()
+        return names
+
+    def _fetch_stock_info(self, symbols: list[str]) -> dict[str, dict]:
+        """토스 종목 기본정보 조회 → {symbol: {name, englishName, market}}."""
+        out: dict[str, dict] = {}
+        for i in range(0, len(symbols), 100):
+            chunk = symbols[i:i + 100]
+            resp = requests.get(
+                f"{BASE}/api/v1/stocks",
+                headers=self._headers(),
+                params={"symbols": ",".join(chunk)},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            for row in (resp.json().get("result") or []):
+                sym = row.get("symbol")
+                if sym:
+                    out[sym] = {"name": row.get("name"),
+                                "englishName": row.get("englishName"),
+                                "market": row.get("market", "KOSPI")}
+        return out
+
     # ── 공개 인터페이스 (KIS와 동일) ──────────────────────
     def get_domestic_quote(self, symbol: str) -> Quote:
         prices = self._fetch_prices([symbol])
@@ -135,18 +209,21 @@ class TossClient:
         if price is None:
             raise RuntimeError(f"토스 시세 없음: {symbol}")
         self._ensure_prev_close([symbol])
+        name = self._resolve_names([symbol]).get(symbol, symbol)
         return Quote(symbol=symbol, price=price,
                      change_rate=self._calc_change(symbol, price),
-                     name=symbol)   # 종목명은 별도 API 필요 — 우선 코드로
+                     name=name)
 
     def get_quotes_batch(self, symbols: list[str]) -> dict[str, dict]:
-        """여러 종목 시세 일괄 (현재가 일괄 + 등락률). cycle/market에서 사용."""
+        """여러 종목 시세 일괄 (현재가 일괄 + 등락률 + 종목명). cycle/market에서 사용."""
         prices = self._fetch_prices(symbols)
-        self._ensure_prev_close(list(prices.keys()))
+        syms = list(prices.keys())
+        self._ensure_prev_close(syms)
+        names = self._resolve_names(syms)
         return {
             sym: {"price": price,
                   "change_rate": self._calc_change(sym, price),
-                  "name": sym}
+                  "name": names.get(sym, sym)}
             for sym, price in prices.items()
         }
 
