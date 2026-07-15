@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 from execution.fill_utils import classify_fill, is_stale
 
+KST = timezone(timedelta(hours=9))
+
 
 def test_is_stale_true_when_old():
     old = datetime.now(timezone.utc) - timedelta(minutes=15)
@@ -14,9 +16,21 @@ def test_is_stale_false_when_fresh():
     assert is_stale(fresh, stale_minutes=10) is False
 
 
-def test_is_stale_handles_naive_datetime():
-    naive = datetime.now() - timedelta(minutes=30)   # tz 없음
-    assert is_stale(naive, stale_minutes=10) is True
+def test_is_stale_naive_interpreted_as_local():
+    """naive datetime은 로컬 시간대로 해석되어야 한다 (UTC 오인 금지).
+
+    now를 명시적으로 넘겨, 로컬에서 30분 전 시각이 stale로 잡히는지 확인.
+    """
+    # 로컬 tz 기준 '지금'과 '30분 전 naive'
+    local_now = datetime.now().astimezone()
+    naive_30min_ago = (local_now - timedelta(minutes=30)).replace(tzinfo=None)
+    assert is_stale(naive_30min_ago, now=local_now, stale_minutes=10) is True
+
+
+def test_is_stale_naive_fresh_not_stale():
+    local_now = datetime.now().astimezone()
+    naive_3min_ago = (local_now - timedelta(minutes=3)).replace(tzinfo=None)
+    assert is_stale(naive_3min_ago, now=local_now, stale_minutes=10) is False
 
 
 def test_classify_full_fill():
