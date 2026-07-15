@@ -10,12 +10,40 @@ function AssetHero({ summary }) {
   const total = summary?.total_asset;
   const stock = summary?.stock_value ?? 0;
   const cash = summary?.cash ?? 0;
+  const unrealized = summary?.unrealized_pnl ?? 0;
+  const unrealizedPct = summary?.unrealized_pnl_pct ?? 0;
+  const realized = summary?.realized_pnl ?? 0;
+  const totalPnl = summary?.total_pnl ?? 0;
   const stockPct = total ? (stock / total) * 100 : 0;
+  const clr = (v) => (v > 0 ? "text-up" : v < 0 ? "text-down" : "text-muted");
+  const sg = (v) => (v > 0 ? "+" : "");
   return (
     <div className="bg-gradient-to-br from-paper to-ink-soft border border-ink-line rounded-xl p-6">
       <div className="text-[13px] text-muted uppercase tracking-wide">총 평가자산</div>
-      <div className="mt-2 font-display text-4xl font-bold tabular tracking-tight">
-        {won(total)}
+      <div className="mt-2 flex items-end gap-3 flex-wrap">
+        <span className="font-display text-4xl font-bold tabular tracking-tight">
+          {won(total)}
+        </span>
+        {/* 총손익 = 미실현 + 실현 */}
+        <span className={`text-lg font-medium tabular pb-1 ${clr(totalPnl)}`}>
+          {sg(totalPnl)}{won(totalPnl)}
+          <span className="text-xs text-muted ml-1.5">총손익</span>
+        </span>
+      </div>
+      {/* 미실현 / 실현 분해 */}
+      <div className="mt-2 flex gap-4 text-xs">
+        <span className="text-muted">
+          평가손익(보유){" "}
+          <span className={clr(unrealized) + " tabular"}>
+            {sg(unrealized)}{won(unrealized)} ({sg(unrealized)}{unrealizedPct}%)
+          </span>
+        </span>
+        <span className="text-muted">
+          실현손익(매도){" "}
+          <span className={clr(realized) + " tabular"}>
+            {sg(realized)}{won(realized)}
+          </span>
+        </span>
       </div>
       <div className="mt-4 flex gap-6 text-sm">
         <div>
