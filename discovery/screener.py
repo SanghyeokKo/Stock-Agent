@@ -42,17 +42,42 @@ class Candidate:
 
 
 def _universe(criteria: ScreenCriteria, limit: int = 40) -> list[tuple[str, str]]:
-    """유니버스 후보 — 시세 조회는 비용이 크므로 사전 압축.
+    """유니버스 후보 — 토스 거래대금 랭킹 우선, 실패 시 종목 마스터.
 
-    현 단계에서는 시가총액 순위 TR이 미검증이므로, 종목 마스터에서
-    거래가능 종목을 시장별로 추출한다. (거래대금 순위 TR 도입 시 이 함수만 교체)
+    거래대금 상위는 '오늘 시장이 주목하는 종목'이라 발굴 후보로 유용하다.
+    랭킹을 못 쓰면(토스 미연결 등) 기존처럼 마스터에서 추출한다.
     """
+    # 1) 토스 거래대금 랭킹 시도
+    try:
+        from brokers.factory import get_quote_broker
+        broker = get_quote_broker()
+        if hasattr(broker, "get_ranking"):
+            ranked = broker.get_ranking(
+                ranking_type="MARKET_TRADING_AMOUNT",
+                market="KR", duration="realtime", count=limit)
+            if ranked:
+                # 종목명은 마스터/토스에서 보강 (랭킹 응답엔 이름 없음)
+                symbols = [r["symbol"] for r in ranked]
+                names = _resolve_universe_names(symbols)
+                return [(sym, names.get(sym, sym)) for sym in symbols]
+    except Exception:
+        pass
+
+    # 2) 폴백: 종목 마스터
     with SessionLocal() as s:
         rows = (s.query(StockMaster)
                  .filter_by(market=criteria.market, is_tradable=True)
                  .order_by(StockMaster.symbol)
                  .limit(limit).all())
         return [(r.symbol, r.name) for r in rows]
+
+
+def _resolve_universe_names(symbols: list[str]) -> dict[str, str]:
+    """랭킹 종목의 이름을 마스터에서 조회 (없으면 코드)."""
+    with SessionLocal() as s:
+        rows = (s.query(StockMaster)
+                 .filter(StockMaster.symbol.in_(symbols)).all())
+        return {r.symbol: r.name for r in rows}
 
 
 def screen(criteria: ScreenCriteria, held_symbols: set[str] | None = None,

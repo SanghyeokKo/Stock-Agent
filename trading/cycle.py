@@ -57,6 +57,16 @@ def collect_market_state() -> dict:
     from brokers.cash import get_cash_balance
     cash = get_cash_balance()
 
+    # ── 시장 지표: 코스피 당일 등락률 (시장 급락 veto 규칙용) ──
+    market_change = 0.0
+    try:
+        if hasattr(qb, "get_kospi_change_pct"):
+            v = qb.get_kospi_change_pct()
+            if v is not None:
+                market_change = v
+    except Exception as e:
+        print(f"[cycle] 시장지표 조회 실패(계속): {e}")
+
     # ── Step A: 재무지표 (PER/PBR/ROE). 실패해도 사이클은 계속 (값 None → 규칙 미발동) ──
     from brokers.fundamentals import get_fundamentals_batch, get_sector_per
     symbols = list(quotes.keys())
@@ -77,6 +87,7 @@ def collect_market_state() -> dict:
 
     return {"holdings": holdings, "quotes": quotes, "cash": cash,
             "fundamentals": fundamentals, "sector_pers": sector_pers,
+            "market_daily_change_pct": market_change,
             "collected_at": datetime.now(timezone.utc).isoformat()}
 
 
@@ -125,6 +136,7 @@ def run_cycle(trigger: str = "manual") -> dict:
             fundamentals=collected.get("fundamentals"),
             sector_pers=collected.get("sector_pers"),
             peak_drawdowns=peak_drawdowns,
+            market_daily_change_pct=collected.get("market_daily_change_pct", 0.0),
         )
 
         # ── Step 4: LLM 분석 (실패해도 사이클은 계속 — analysis가 스텁 반환) ──

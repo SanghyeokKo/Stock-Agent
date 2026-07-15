@@ -242,8 +242,12 @@ class TossClient:
         out = []
         for r in rows:
             try:
+                ts = r.get("timestamp") or ""
+                # lightweight-charts는 'YYYY-MM-DD' 또는 unix초를 기대.
+                # 토스는 '2026-07-15T00:00:00.000+09:00' → 날짜부만 사용.
+                date_only = ts[:10] if len(ts) >= 10 else ts
                 out.append({
-                    "time": r.get("timestamp"),
+                    "time": date_only,
                     "open": float(r.get("openPrice")),
                     "high": float(r.get("highPrice")),
                     "low": float(r.get("lowPrice")),
@@ -264,3 +268,129 @@ class TossClient:
     # ── KIS 호환용 메서드 (있으면 폴백 코드가 활용) ──────
     def _get(self, *args, **kwargs):
         raise NotImplementedError("토스는 시세 전용 — 주문/잔고는 KIS 사용")
+
+    # ── 랭킹 (종목 발굴 유니버스) ──────────────────────
+    def get_ranking(self, ranking_type: str = "MARKET_TRADING_AMOUNT",
+                    market: str = "KR", duration: str = "realtime",
+                    count: int = 50, exclude_caution: bool = True) -> list[dict]:
+        """주식 랭킹 조회.
+
+        ranking_type:
+          MARKET_TRADING_AMOUNT  거래대금 상위 (기본 — 발굴에 가장 유용)
+          MARKET_TRADING_VOLUME  거래량 상위
+          TOP_GAINERS            급상승 (duration=realtime 미지원 → 1d 사용)
+          TOP_LOSERS             급하락 (동일)
+        반환: [{rank, symbol, price, change_rate, trading_amount}]
+        """
+        # TOP_GAINERS/LOSERS는 realtime 미지원 → 1d로 자동 대체
+        if ranking_type in ("TOP_GAINERS", "TOP_LOSERS") and duration == "realtime":
+            duration = "1d"
+
+        resp = requests.get(
+            f"{BASE}/api/v1/rankings",
+            headers=self._headers(),
+            params={"type": ranking_type, "marketCountry": market,
+                    "duration": duration, "count": min(count, 100),
+                    "excludeInvestmentCaution": str(exclude_caution).lower()},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        result = resp.json().get("result") or {}
+        out = []
+        for r in (result.get("rankings") or []):
+            price_obj = r.get("price") or {}
+            try:
+                last = float(price_obj.get("lastPrice"))
+            except (TypeError, ValueError):
+                continue
+            cr = price_obj.get("changeRate")
+            change_rate = round(float(cr) * 100, 2) if cr not in (None, "") else None
+            out.append({
+                "rank": r.get("rank"),
+                "symbol": r.get("symbol"),
+                "price": last,
+                "change_rate": change_rate,          # 이미 % 단위로 변환
+                "trading_amount": float(r.get("tradingAmount") or 0),
+            })
+        return out
+
+    # ── 시장 지표 (코스피/코스닥 지수) ──────────────────
+    def get_market_indices(self, symbols: list[str] | None = None) -> dict[str, dict]:
+        """국내 지수 현재가 + 등락률.
+
+        등락률: 응답에 changeRate/basePrice가 있으면 사용,
+                없으면 지표 캔들(1d 2개)로 전일 대비 계산.
+        """
+        symbols = symbols or ["KOSPI", "KOSDAQ"]
+        try:
+            resp = requests.get(
+                f"{BASE}/api/v1/market-indicators/prices",
+                headers=self._headers(),
+                params={"symbols": ",".join(symbols)},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            rows = resp.json().get("result") or []
+        except Exception:
+            rows = []
+
+        out = {}
+        for row in rows:
+            sym = row.get("symbol")
+            try:
+                price = float(row.get("lastPrice"))
+            except (TypeError, ValueError):
+                continue
+            change = None
+            cr = row.get("changeRate")
+            if cr not in (None, ""):
+                change = round(float(cr) * 100, 2)
+            else:
+                base = row.get("basePrice")
+                if base not in (None, "") and float(base) != 0:
+                    change = round((price - float(base)) / float(base) * 100, 2)
+            out[sym] = {"price": price, "change_rate": change}
+
+        # 등락률이 비어 있으면 지표 캔들로 보강 (실패 사유는 _debug에 남김)
+        for sym in list(out.keys()):
+            if out[sym]["change_rate"] is None:
+                prev, err = self._index_prev_close(sym)
+                if prev:
+                    out[sym]["change_rate"] = round(
+                        (out[sym]["price"] - prev) / prev * 100, 2)
+                elif err:
+                    out[sym]["_debug_error"] = err   # 진단용 — 정상 사용시엔 무시됨
+        return out
+
+    def _index_prev_close(self, symbol: str) -> tuple[float | None, str | None]:
+        """지표 캔들에서 전일 종가. 반환: (전일종가 또는 None, 에러메시지 또는 None).
+
+        경로: GET /api/v1/market-indicators/{symbol}/candles (symbol은 path 파라미터).
+        """
+        try:
+            resp = requests.get(
+                f"{BASE}/api/v1/market-indicators/{symbol}/candles",
+                headers=self._headers(),
+                params={"interval": "1d", "count": 2},
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                return None, f"HTTP {resp.status_code}: {resp.text[:200]}"
+            result = resp.json().get("result") or {}
+            rows = result.get("candles") or []
+            # 최신순 → [0]=오늘/최신, [1]=전일
+            if len(rows) >= 2:
+                return float(rows[1].get("closePrice")), None
+            elif rows:
+                return float(rows[0].get("closePrice")), None
+            return None, "candles 빈 배열"
+        except Exception as e:
+            return None, str(e)
+
+    def get_kospi_change_pct(self) -> float | None:
+        """코스피 당일 등락률(%) — market_daily_change_pct 용."""
+        try:
+            idx = self.get_market_indices(["KOSPI"])
+            return (idx.get("KOSPI") or {}).get("change_rate")
+        except Exception:
+            return None

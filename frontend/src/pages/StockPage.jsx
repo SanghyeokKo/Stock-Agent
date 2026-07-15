@@ -118,50 +118,65 @@ function MarketStrip() {
   });
   if (isLoading)
     return <div className="h-24 rounded-xl bg-ink-soft border border-ink-line animate-pulse" />;
+
+  // API 응답: { "KOSPI": {price, change_rate}, "KOSDAQ": {...} } (객체)
+  const LABELS = { KOSPI: "코스피", KOSDAQ: "코스닥", KOSPI200: "코스피200" };
+  const entries = data && typeof data === "object" && !Array.isArray(data)
+    ? Object.entries(data)
+    : [];
+
+  if (!entries.length)
+    return (
+      <div className="bg-ink-soft border border-ink-line rounded-xl px-5 py-4 text-sm text-muted">
+        지수 정보를 불러오지 못했습니다.
+      </div>
+    );
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-      {(data || []).map((idx) => (
-        <div key={idx.code}
-             className="bg-ink-soft border border-ink-line rounded-xl px-5 py-4
-                        flex items-center justify-between gap-3">
-          <div>
-            <div className="text-xs text-muted">{idx.name}</div>
-            {idx.error ? (
-              <div className="text-sm text-muted mt-1">조회 실패</div>
-            ) : (
-              <>
-                <div className="font-display text-xl font-bold tabular mt-0.5">
-                  {idx.value?.toLocaleString("ko-KR", { maximumFractionDigits: 2 })}
-                </div>
-                <div className={`text-xs tabular ${signColor(idx.change_rate)}`}>
-                  {idx.change >= 0 ? "▲" : "▼"} {Math.abs(idx.change).toFixed(2)} ({pct(idx.change_rate)})
-                </div>
-              </>
-            )}
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {entries.map(([code, idx]) => {
+        const cr = idx?.change_rate;            // null일 수 있음
+        return (
+          <div key={code}
+               className="bg-ink-soft border border-ink-line rounded-xl px-5 py-4
+                          flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs text-muted">{LABELS[code] || code}</div>
+              <div className="font-display text-xl font-bold tabular mt-0.5">
+                {idx?.price?.toLocaleString("ko-KR", { maximumFractionDigits: 2 }) ?? "—"}
+              </div>
+              <div className={`text-xs tabular ${cr != null ? signColor(cr) : "text-muted"}`}>
+                {cr != null ? `${cr >= 0 ? "▲" : "▼"} ${pct(Math.abs(cr))}` : "전일 대비 —"}
+              </div>
+            </div>
           </div>
-          {!idx.error && <Sparkline series={idx.series} up={idx.change_rate >= 0} />}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
-/* ── 실시간 시세 리스트 ────────────────────────── */
+/* ── 실시간 시세 (토스 거래대금 랭킹) ─────────────── */
 function QuoteList({ selected, onSelect }) {
   const { data, isLoading, dataUpdatedAt } = useQuery({
-    queryKey: ["batchQuotes"],
-    queryFn: () => endpoints.batchQuotes(WATCHLIST.map((s) => s.code)),
-    refetchInterval: 30_000,   // rate limit 배려로 20→30초
+    queryKey: ["ranking", "MARKET_TRADING_AMOUNT"],
+    queryFn: () => endpoints.ranking("MARKET_TRADING_AMOUNT", 15),
+    refetchInterval: 30_000,
   });
+  // 랭킹 응답: [{rank, symbol, price, change_rate, trading_amount}]
+  const rows = Array.isArray(data) ? data : [];
   return (
-    <Card title="실시간 시세" right={
+    <Card title="실시간 거래대금 순위" right={
       <span className="text-[11px] text-muted font-mono">
         {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString("ko-KR") : ""} · 30초
       </span>
     } className="h-full">
       {isLoading && <div className="text-muted text-sm py-8 text-center">불러오는 중…</div>}
+      {!isLoading && !rows.length && (
+        <div className="text-muted text-sm py-8 text-center">순위를 불러오지 못했습니다.</div>
+      )}
       <ul className="divide-y divide-ink-line/50 -my-2">
-        {(data || []).map((q, i) => {
+        {rows.map((q) => {
           const name = NAME_BY_CODE[q.symbol] || q.name || q.symbol;
           const active = q.symbol === selected;
           return (
@@ -169,21 +184,17 @@ function QuoteList({ selected, onSelect }) {
               <button onClick={() => onSelect(q.symbol)}
                 className={`w-full flex items-center gap-3 py-3 px-2 rounded-lg text-left
                             transition ${active ? "bg-paper" : "hover:bg-paper/50"}`}>
-                <span className="w-5 text-xs text-muted tabular text-right">{i + 1}</span>
+                <span className="w-5 text-xs text-muted tabular text-right">{q.rank}</span>
                 <span className="flex-1 min-w-0">
                   <span className="block text-sm truncate">{name}</span>
                   <span className="block text-[11px] text-muted font-mono">{q.symbol}</span>
                 </span>
-                {q.error ? (
-                  <span className="text-xs text-muted">···</span>
-                ) : (
-                  <span className="text-right">
-                    <span className="block text-sm tabular">{won(q.price)}</span>
-                    <span className={`block text-xs tabular ${signColor(q.change_rate)}`}>
-                      {pct(q.change_rate)}
-                    </span>
+                <span className="text-right">
+                  <span className="block text-sm tabular">{won(q.price)}</span>
+                  <span className={`block text-xs tabular ${signColor(q.change_rate)}`}>
+                    {pct(q.change_rate)}
                   </span>
-                )}
+                </span>
               </button>
             </li>
           );

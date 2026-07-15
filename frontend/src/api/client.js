@@ -11,6 +11,8 @@ export const endpoints = {
   batchQuotes: (symbols) =>
     api.get("/v1/stocks/quotes", { params: { symbols: symbols.join(",") } }).then((r) => r.data),
   marketIndices: () => api.get("/v1/market/indices").then((r) => r.data),
+  ranking: (type = "MARKET_TRADING_AMOUNT", count = 15) =>
+    api.get("/v1/stocks/ranking", { params: { type, count } }).then((r) => r.data),
   candles: (symbol, count = 120) =>
     api.get(`/v1/stocks/${symbol}/candles`, { params: { count } }).then((r) => r.data),
   // 자동매매
