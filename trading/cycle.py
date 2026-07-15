@@ -111,11 +111,20 @@ def run_cycle(trigger: str = "manual") -> dict:
             return {"cycle_id": str(cycle_id), "final_action": "aborted_collect_failed",
                     "error": str(e)}
 
+        # ── Step B: 보유 종목 고점 추적 갱신 (트레일링 스톱 기반) ──
+        from db.position_tracker import update_peaks
+        try:
+            peak_drawdowns = update_peaks(collected["holdings"], collected["quotes"])
+        except Exception as e:
+            peak_drawdowns = {}
+            print(f"[cycle] 고점 추적 실패(계속): {e}")
+
         signals = compute_signals(
             holdings=collected["holdings"], quotes=collected["quotes"],
             targets=strat.targets or {}, cash=collected["cash"],
             fundamentals=collected.get("fundamentals"),
             sector_pers=collected.get("sector_pers"),
+            peak_drawdowns=peak_drawdowns,
         )
 
         # ── Step 4: LLM 분석 (실패해도 사이클은 계속 — analysis가 스텁 반환) ──

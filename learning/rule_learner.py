@@ -309,3 +309,40 @@ def learn_from_message(message: str, conversation_id: Optional[str] = None) -> d
             "active_rule_count": active_count,
             "warning": ("활성 규칙이 10개에 도달했습니다 — 승인하려면 기존 규칙을 "
                         "먼저 은퇴시키세요." if active_count >= 10 else None)}
+
+
+def refine_proposal(proposal_id: int, instruction: str,
+                    conversation_id: Optional[str] = None) -> dict:
+    """기존 규칙 제안을 대화로 수정 — 기존 제안을 폐기하고 개선된 제안을 새로 만든다.
+
+    instruction 예: "이격도 5 이상으로 바꿔줘", "전량 매도로 바꿔줘",
+                     "조건을 더 엄격하게" 등.
+    원 제안의 user_statement + 수정 지시를 합쳐 재변환한다.
+    """
+    with SessionLocal() as s:
+        prev = s.get(StrategyProposal, proposal_id)
+        if not prev or prev.status != "pending":
+            return {"ok": False, "error": "수정할 pending 제안이 아닙니다"}
+        if prev.kind != "rule_add":
+            return {"ok": False, "error": "규칙 제안만 수정할 수 있습니다"}
+        original_statement = prev.user_statement or prev.title
+        prev_rule = (prev.payload or {}).get("rule", {})
+
+    # 원 규칙 + 수정 지시를 함께 전달해 재생성
+    combined = (f"[원래 규칙 의도]\n{original_statement}\n\n"
+                f"[현재 규칙 초안]\n{prev_rule}\n\n"
+                f"[사용자의 수정 요청]\n{instruction}\n\n"
+                f"위 수정 요청을 반영한 최종 규칙을 만들어라.")
+
+    result = learn_from_message(combined, conversation_id)
+
+    # 성공적으로 새 제안이 생기면 기존 제안은 'superseded'로 정리
+    if result.get("ok"):
+        with SessionLocal() as s:
+            prev = s.get(StrategyProposal, proposal_id)
+            if prev and prev.status == "pending":
+                prev.status = "superseded"
+                prev.decision_note = f"수정됨 → 제안 #{result['proposal_id']}"
+                s.commit()
+        result["refined_from"] = proposal_id
+    return result

@@ -16,6 +16,11 @@ METRICS = [
     ("ma20_deviation_pct", "20일 이평 이격도(%)", "candles"),
     ("news_sentiment", "뉴스 감성 스코어", "analysis"),
     ("market_daily_change_pct", "시장(KOSPI) 당일 등락률(%)", "quote"),
+    ("per", "주가수익비율(PER)", "fundamentals"),
+    ("pbr", "주가순자산비율(PBR)", "fundamentals"),
+    ("roe", "자기자본이익률(ROE, %)", "fundamentals"),
+    ("per_vs_sector", "업종 평균 대비 PER 배율", "fundamentals"),
+    ("drawdown_from_peak", "매수 후 고점 대비 하락률(%) — 트레일링 스톱용", "tracker"),
 ]
 
 BASE_RULES = [

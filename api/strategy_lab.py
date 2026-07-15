@@ -7,7 +7,8 @@ from db.models import StockMaster, StrategyProposal
 from discovery.discover import run_discovery
 from discovery.screener import ScreenCriteria
 from learning.applier import ApplyError, apply_proposal, reject_proposal
-from learning.rule_learner import learn_from_message
+from learning.rule_learner import learn_from_message, refine_proposal
+from learning.weight_adjuster import adjust_weight_from_message
 
 router = APIRouter(prefix="/api/v1/lab", tags=["strategy-lab"])
 
@@ -53,6 +54,23 @@ class LearnBody(BaseModel):
 def learn(body: LearnBody):
     """채팅 발화 → 규칙 제안(pending). 승인 전에는 매매에 반영되지 않음."""
     return learn_from_message(body.message, body.conversation_id)
+
+
+class RefineBody(BaseModel):
+    instruction: str
+    conversation_id: str | None = None
+
+
+@router.post("/proposals/{proposal_id}/refine")
+def refine(proposal_id: int, body: RefineBody):
+    """기존 규칙 제안을 대화로 수정 → 기존 제안 폐기 + 개선된 제안 생성."""
+    return refine_proposal(proposal_id, body.instruction, body.conversation_id)
+
+
+@router.post("/adjust-weight")
+def adjust_weight(body: LearnBody):
+    """채팅으로 기존 종목의 목표비중 조정 → target_change 제안(pending)."""
+    return adjust_weight_from_message(body.message, body.conversation_id)
 
 
 # ── 전략 제안 승인 큐 ──

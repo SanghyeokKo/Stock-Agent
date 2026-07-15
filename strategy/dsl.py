@@ -49,7 +49,8 @@ METRIC_BOUNDS: dict[str, tuple[float, float]] = {
     "per_vs_sector": (0, 10),
     "pbr": (0, 30),
     "daily_change_pct": (-30, 30),
-    "drawdown_from_avg": (-30, 0),
+    "drawdown_from_avg": (-30, 30),   # 익절(+)도 표현 가능하도록 상한 확장
+    "drawdown_from_peak": (-30, 0),   # 트레일링 스톱: 고점 대비 하락률
     "weight_pct": (0, 100),
     "days_since_last_trade": (0, 60),
     "ma20_deviation_pct": (-50, 50),

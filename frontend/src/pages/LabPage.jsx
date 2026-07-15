@@ -126,6 +126,11 @@ function ProposalCard({ p }) {
       ),
     onSuccess: done,
   });
+  const [refineText, setRefineText] = useState("");
+  const refine = useMutation({
+    mutationFn: () => endpoints.refineProposal(p.id, refineText),
+    onSuccess: () => { setRefineText(""); done(); },
+  });
   const reject = useMutation({
     mutationFn: (note) => endpoints.rejectProposalStrategy(p.id, note), onSuccess: done,
   });
@@ -264,6 +269,32 @@ function ProposalCard({ p }) {
         </div>
       )}
 
+      {/* 규칙 제안은 대화로 수정 가능 */}
+      {p.kind === "rule_add" && (
+        <div className="mt-3 pt-3 border-t border-ink-line/60">
+          <div className="text-[11px] text-muted mb-1.5">💬 이 규칙을 더 다듬고 싶으면</div>
+          <div className="flex gap-2">
+            <input value={refineText} onChange={(e) => setRefineText(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && refineText.trim() && refine.mutate()}
+              placeholder="예: 이격도 5 이상으로 바꿔줘 / 전량 매도로 / 조건 더 엄격하게"
+              className="flex-1 bg-ink border border-ink-line rounded px-3 py-1.5 text-xs
+                         placeholder:text-muted focus:outline-none focus:border-gold/50" />
+            <button onClick={() => refine.mutate()} disabled={!refineText.trim() || refine.isPending}
+              className="px-3 py-1.5 rounded text-xs bg-paper hover:bg-ink-line disabled:opacity-40">
+              {refine.isPending ? "수정 중…" : "수정 요청"}
+            </button>
+          </div>
+          {refine.data && !refine.data.ok && (
+            <div className="text-[11px] text-up mt-1.5">{refine.data.error || refine.data.message}</div>
+          )}
+          {refine.isError && (
+            <div className="text-[11px] text-up mt-1.5">
+              {refine.error?.response?.data?.detail || refine.error?.message}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="flex gap-2 mt-3">
         <button onClick={() => approve.mutate()} disabled={approve.isPending}
           className="px-4 py-1.5 rounded-lg text-xs font-medium bg-gold text-ink
@@ -334,8 +365,9 @@ function LearnPanel() {
   });
   const r = learn.data;
   const EXAMPLES = [
-    "PER이 업종 평균의 1.5배를 넘으면 고평가라 매수를 피하는 게 좋대",
-    "평단 대비 10% 이상 손실이면 손절하는 게 원칙이라던데",
+    "평단 대비 15% 이상 수익이면 절반 익절하는 게 좋대",
+    "고점 대비 5% 하락하면 트레일링 스톱으로 전량 매도해줘",
+    "PER이 업종 평균의 1.5배를 넘으면 매수를 피하는 게 좋대",
     "당일 3% 이상 급등한 종목은 추격 매수하면 안 된대",
   ];
   return (
@@ -425,6 +457,63 @@ function LearnPanel() {
   );
 }
 
+/* ── 목표비중 대화 조정 패널 ─────────────────────── */
+function WeightPanel() {
+  const qc = useQueryClient();
+  const [text, setText] = useState("");
+  const adjust = useMutation({
+    mutationFn: () => endpoints.adjustWeight(text),
+    onSuccess: (d) => {
+      if (d?.ok) { setText(""); qc.invalidateQueries({ queryKey: ["proposals"] }); }
+    },
+  });
+  const r = adjust.data;
+  const EX = ["삼성전자를 40%로 올려줘", "SK하이닉스 비중 10%로 줄여줘", "현대차 15% 새로 담아줘"];
+  return (
+    <Card title="목표비중 조정 (대화)">
+      <p className="text-xs text-muted mb-3">
+        기존 종목의 목표비중을 대화로 바꿉니다. "삼성전자 40%로 올려줘" →
+        <span className="text-gold"> 변경 제안</span> → 승인하면 다음 사이클부터 반영됩니다.
+      </p>
+      <div className="flex gap-2">
+        <input value={text} onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && text.trim() && adjust.mutate()}
+          placeholder="예: 삼성전자를 40%로 올려줘"
+          className="flex-1 bg-paper border border-ink-line rounded-lg px-3 py-2 text-sm
+                     placeholder:text-muted focus:outline-none focus:border-gold/60" />
+        <button onClick={() => adjust.mutate()} disabled={!text.trim() || adjust.isPending}
+          className="px-4 py-2 rounded-lg text-sm font-medium bg-gold text-ink
+                     hover:brightness-110 disabled:opacity-40">
+          {adjust.isPending ? "분석 중…" : "조정"}
+        </button>
+      </div>
+      <div className="mt-2.5 flex flex-wrap gap-1.5">
+        {EX.map((ex) => (
+          <button key={ex} onClick={() => setText(ex)}
+            className="text-[11px] px-2 py-1 rounded-full border border-ink-line
+                       text-muted hover:text-white hover:border-muted">
+            {ex}
+          </button>
+        ))}
+      </div>
+      {adjust.isError && (
+        <div className="mt-3 text-xs text-up">❌ {adjust.error?.response?.data?.detail || adjust.error?.message}</div>
+      )}
+      {r && !r.ok && (
+        <div className="mt-3 text-xs text-muted border border-ink-line rounded p-3">
+          {r.message || r.error}
+        </div>
+      )}
+      {r?.ok && (
+        <div className="mt-3 text-xs border border-down/40 rounded p-3 text-down">
+          ✅ {r.name} 비중을 {r.new_weight}%로 조정하는 제안 생성됨
+          <span className="text-muted"> (주식 합계 {r.total_stock_pct}%)</span> — 아래에서 승인하세요.
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export default function LabPage() {
   const proposals = useQuery({
     queryKey: ["proposals"], queryFn: () => endpoints.proposals("pending"),
@@ -446,6 +535,7 @@ export default function LabPage() {
           <DiscoveryPanel />
           <LearnPanel />
         </div>
+        <WeightPanel />
 
         <Card title={`전략 변경 제안 ${items.length ? `(${items.length})` : ""}`}>
           {!items.length && (

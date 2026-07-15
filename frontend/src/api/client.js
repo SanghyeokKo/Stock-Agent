@@ -41,6 +41,10 @@ export const endpoints = {
     api.post("/v1/lab/discover", { market }).then((r) => r.data),
   learn: (message, conversationId) =>
     api.post("/v1/lab/learn", { message, conversation_id: conversationId }).then((r) => r.data),
+  adjustWeight: (message, conversationId) =>
+    api.post("/v1/lab/adjust-weight", { message, conversation_id: conversationId }).then((r) => r.data),
+  refineProposal: (id, instruction) =>
+    api.post(`/v1/lab/proposals/${id}/refine`, { instruction }).then((r) => r.data),
   proposals: (status = "pending") =>
     api.get("/v1/lab/proposals", { params: { status } }).then((r) => r.data),
   approveProposalStrategy: (id, note = "", overrides = null) =>

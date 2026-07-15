@@ -15,6 +15,7 @@ def compute_signals(
     market_daily_change_pct: float = 0.0,
     fundamentals: Optional[dict[str, dict]] = None,   # {symbol: {per, pbr, roe, ...}}
     sector_pers: Optional[dict[str, float]] = None,   # {symbol: 업종평균PER}
+    peak_drawdowns: Optional[dict[str, float]] = None,  # {symbol: 고점대비 하락률%}
 ) -> dict:
     """종목별/포트폴리오 시그널 계산. 반환: {"symbols": {...}, "portfolio": {...}}
 
@@ -24,6 +25,7 @@ def compute_signals(
     last_trade_days = last_trade_days or {}
     fundamentals = fundamentals or {}
     sector_pers = sector_pers or {}
+    peak_drawdowns = peak_drawdowns or {}
     held = {h["symbol"]: h for h in holdings}
 
     stock_value = sum(h["quantity"] * h["current_price"] for h in holdings)
@@ -57,6 +59,8 @@ def compute_signals(
             "roe": f.get("roe"),
             "per_vs_sector": (round(per / sector_per, 2)
                               if (per and sector_per) else None),
+            # ── Step B: 트레일링 스톱용 고점 대비 하락률 ──
+            "drawdown_from_peak": peak_drawdowns.get(sym),
         }
 
     portfolio = {

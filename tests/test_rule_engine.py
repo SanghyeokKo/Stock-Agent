@@ -35,10 +35,17 @@ def test_validate_rejects_unknown_metric_and_bounds():
 
 
 def test_conflict_detection():
-    new = StrategyRule(name="급등주 추격 매수", rule_type="entry_filter",
+    """진짜로 겹치는 구간(둘 다 5% 이상에서 발동)이면 상충으로 잡아야 한다.
+
+    참고: '<5'와 '>5'는 실제로 겹치지 않는 상보적 조건이라 상충이 아니다
+    (예: 손절 -7% 이하 vs 익절 +15% 이상과 같은 패턴). 그런 케이스는
+    tests/test_conflict_detection.py 에서 별도로 검증한다.
+    """
+    new = StrategyRule(name="급등주 매수 제외", rule_type="entry_filter",
                        conditions=[{"metric": "daily_change_pct",
-                                    "operator": "<", "value": 5}])
+                                    "operator": ">", "value": 3}])
     existing = StrategyRule(name="급등 추격 금지", rule_type="entry_filter", status="active",
                             conditions=[{"metric": "daily_change_pct",
                                          "operator": ">", "value": 5}])
+    # 둘 다 ">3"과 ">5" — 5% 초과 구간에서 실제로 겹친다
     assert find_conflicts(new, [existing])
