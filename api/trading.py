@@ -208,6 +208,28 @@ def set_mode(body: ModeBody):
         return {"ok": True, "mode": st.mode, "version": st.version}
 
 
+# ── 체결 관리 (Step C) ───────────────────────────
+@router.get("/trades")
+def list_trades(limit: int = 20):
+    """최근 주문/체결 내역."""
+    with SessionLocal() as s:
+        rows = (s.query(TradeLog).order_by(TradeLog.id.desc()).limit(limit).all())
+        return [{"id": t.id, "proposal_id": t.proposal_id,
+                 "broker_order_id": t.broker_order_id, "symbol": t.symbol,
+                 "side": t.side, "qty": t.qty, "filled_qty": t.filled_qty,
+                 "filled_price": float(t.filled_price) if t.filled_price else None,
+                 "status": t.status,
+                 "last_checked_at": str(t.last_checked_at) if t.last_checked_at else None,
+                 "created_at": str(t.created_at)} for t in rows]
+
+
+@router.post("/trades/reconcile")
+def reconcile(cancel_stale: bool = True):
+    """체결 상태 갱신 + 오래된 미체결 취소 (수동 트리거 — 데몬도 주기 실행)."""
+    from execution.fill_manager import reconcile_fills
+    return reconcile_fills(cancel_stale=cancel_stale)
+
+
 # ── 데몬 / 사이클 / 판단로그 ──────────────────────
 @router.post("/daemon/start")
 def daemon_start():
@@ -221,13 +243,20 @@ def daemon_pause():
 
 @router.post("/daemon/kill")
 def daemon_kill():
-    """킬스위치 — 데몬 정지 + pending 제안 전량 만료.
-    (브로커 측 미체결 지정가 취소는 정정취소 TR(VTTC0803U) 연동 시 추가 — TODO)"""
+    """킬스위치 — 데몬 정지 + pending 제안 만료 + 미체결 주문 즉시 취소."""
     with SessionLocal() as s:
         n = (s.query(OrderProposal).filter_by(status="pending")
               .update({"status": "expired"}))
         s.commit()
-    return {"status": daemon.kill_daemon(), "expired_pendings": n}
+    # 브로커에 걸린 미체결 지정가도 즉시 취소 (stale 여부 무시하고 전부)
+    canceled = {"canceled": 0, "errors": ["reconcile 미실행"]}
+    try:
+        from execution.fill_manager import reconcile_fills
+        canceled = reconcile_fills(cancel_stale=True)
+    except Exception as e:
+        canceled = {"canceled": 0, "errors": [str(e)]}
+    return {"status": daemon.kill_daemon(), "expired_pendings": n,
+            "order_cancel": canceled}
 
 
 @router.get("/daemon/status")

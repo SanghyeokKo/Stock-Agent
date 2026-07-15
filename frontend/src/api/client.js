@@ -34,6 +34,9 @@ export const endpoints = {
   daemonStart: () => api.post("/v1/trading/daemon/start").then((r) => r.data),
   daemonPause: () => api.post("/v1/trading/daemon/pause").then((r) => r.data),
   daemonKill: () => api.post("/v1/trading/daemon/kill").then((r) => r.data),
+  trades: (limit = 20) =>
+    api.get("/v1/trading/trades", { params: { limit } }).then((r) => r.data),
+  reconcile: () => api.post("/v1/trading/trades/reconcile").then((r) => r.data),
   // Stage D: 전략 연구소
   searchStocks: (q) =>
     api.get("/v1/lab/stocks/search", { params: { q } }).then((r) => r.data),

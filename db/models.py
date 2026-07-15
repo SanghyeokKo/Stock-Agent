@@ -112,7 +112,11 @@ class TradeLog(Base):
     side: Mapped[str] = mapped_column(String(4))
     qty: Mapped[int] = mapped_column(Integer)
     filled_price: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="submitted")
+    # status: submitted | filled | partial | canceled | expired_canceled | error | simulated
+    status: Mapped[str] = mapped_column(String(24), default="submitted")
+    filled_qty: Mapped[int] = mapped_column(Integer, default=0)         # 체결 수량 (부분체결 추적)
+    last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)                        # 마지막 체결확인 시각
     raw_response: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

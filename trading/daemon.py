@@ -30,6 +30,17 @@ def _job():
     print(f"[daemon] cycle 완료: {result}")
 
 
+def _reconcile_job():
+    """장중 체결 정산 — 미체결 지정가를 방치하지 않도록 주기 실행."""
+    try:
+        from execution.fill_manager import reconcile_fills
+        r = reconcile_fills(cancel_stale=True)
+        if r["filled"] or r["canceled"] or r["errors"]:
+            print(f"[daemon] reconcile: {r}")
+    except Exception as e:
+        print(f"[daemon] reconcile 실패: {e}")
+
+
 def _backfill_job():
     """장 마감 후 가상 체결 성과 자동 백필 (Step 4 스크립트의 데몬 등록판)."""
     try:
@@ -52,8 +63,12 @@ def start_daemon() -> str:
     # 매 거래일 16:10 KST: 사후 성과 백필 (사람이 버튼 누를 일이 아님)
     _scheduler.add_job(_backfill_job, CronTrigger.from_crontab("10 16 * * 1-5"),
                        id="outcome_backfill", max_instances=1, coalesce=True)
+    # 장중(09~15시) 5분마다: 체결 정산 + 미체결 취소
+    _scheduler.add_job(_reconcile_job, CronTrigger.from_crontab("*/5 9-15 * * 1-5"),
+                       id="fill_reconcile", max_instances=1, coalesce=True)
     _scheduler.start()
-    return f"started (cycle: {cron} / backfill: 10 16 * * 1-5 KST)"
+    return (f"started (cycle: {cron} / reconcile: */5 9-15 / "
+            f"backfill: 10 16 KST)")
 
 
 def pause_daemon() -> str:

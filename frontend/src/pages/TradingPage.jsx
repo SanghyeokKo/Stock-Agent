@@ -158,6 +158,71 @@ function ModeSwitch({ mode }) {
   );
 }
 
+const FILL_STATUS = {
+  submitted: ["접수", "text-muted"],
+  filled: ["체결완료", "text-down"],
+  partial: ["부분체결", "text-gold"],
+  simulated: ["모의체결", "text-muted"],
+  canceled: ["취소", "text-muted"],
+  expired_canceled: ["미체결취소", "text-up"],
+  error: ["오류", "text-up"],
+};
+
+function TradeHistory() {
+  const qc = useQueryClient();
+  const trades = useQuery({
+    queryKey: ["trades"], queryFn: () => endpoints.trades(20), refetchInterval: 30_000,
+  });
+  const reconcile = useMutation({
+    mutationFn: endpoints.reconcile,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["trades"] });
+      qc.invalidateQueries({ queryKey: ["holdings"] });
+    },
+  });
+  const rows = trades.data || [];
+  return (
+    <Card title="주문 · 체결 내역" right={
+      <button onClick={() => reconcile.mutate()} disabled={reconcile.isPending}
+        className="px-3 py-1.5 rounded-lg text-xs bg-paper hover:bg-ink-line disabled:opacity-40">
+        {reconcile.isPending ? "정산 중…" : "체결 정산"}
+      </button>
+    }>
+      {reconcile.data && (
+        <div className="mb-3 text-xs text-muted">
+          정산 결과 — 체결 {reconcile.data.filled} · 부분 {reconcile.data.partial} ·
+          취소 {reconcile.data.canceled} · 미체결 {reconcile.data.still_open}
+          {reconcile.data.errors?.length > 0 && (
+            <span className="text-up"> · 오류 {reconcile.data.errors.length}</span>
+          )}
+        </div>
+      )}
+      {!rows.length && <div className="text-muted text-sm py-4 text-center">주문 내역이 없습니다.</div>}
+      <div className="space-y-2">
+        {rows.map((t) => {
+          const [label, cls] = FILL_STATUS[t.status] || [t.status, "text-muted"];
+          return (
+            <div key={t.id} className="flex items-center justify-between text-sm border-b border-ink-line/40 pb-2">
+              <span className="tabular">
+                {t.symbol} <span className={t.side === "BUY" ? "text-up" : "text-down"}>{t.side}</span>
+                {" "}{t.filled_qty > 0 && t.filled_qty < t.qty
+                  ? `${t.filled_qty}/${t.qty}` : t.qty}주
+                {t.filled_price && <span className="text-muted ml-1">@ {won(t.filled_price)}</span>}
+              </span>
+              <span className="flex items-center gap-2">
+                <span className={`text-xs ${cls}`}>{label}</span>
+                <span className="text-[10px] text-muted font-mono">
+                  {new Date(t.created_at).toLocaleTimeString("ko-KR")}
+                </span>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
 const ACTION_STYLE = {
   all_rejected_by_risk: "text-up border-up/40 bg-up/10",
   no_action: "text-muted border-ink-line bg-ink-soft",
@@ -323,6 +388,8 @@ export default function TradingPage() {
         </Card>
 
         <ApprovalQueue />
+
+        <TradeHistory />
 
         <div className="grid md:grid-cols-2 gap-6">
           <Card title="목표 비중">
