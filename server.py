@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from graph.builder import build_graph
 # ── Phase 2 라우터 & DB ──
-from api import portfolio, stocks, trading, strategy_lab
+from api import portfolio, stocks, trading, strategy_lab, diagnose_news
 from db.database import init_db
 
 
@@ -27,6 +27,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Stock Agent (Phase 1 + 2)", lifespan=lifespan)
 
 # ── Phase 2 API 라우터 등록 ──
+app.include_router(diagnose_news.router)
 app.include_router(portfolio.router)
 app.include_router(stocks.router)
 app.include_router(trading.router)
