@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endpoints } from "../api/client.js";
 import { Card } from "../components/Card.jsx";
 import { won } from "../lib/format.js";
+import DecisionDetail from "../components/DecisionDetail.jsx";
 
 function DaemonControls() {
   const qc = useQueryClient();
@@ -372,6 +373,7 @@ function DecisionCard({ d }) {
           </div>
         </details>
       )}
+      <DecisionDetail d={d} />
 
       <ReviewBox d={d} />
     </div>

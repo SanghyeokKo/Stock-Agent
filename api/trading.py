@@ -292,28 +292,59 @@ def rule_health():
 
 @router.get("/decisions")
 def decisions(limit: int = 10):
+    """판단 로그 — 복기에 필요한 근거를 함께 내려준다.
+
+    UI에서 복기 메모를 쓰려면 '왜 이 판단이 나왔는지'가 같은 화면에 있어야 한다.
+    (게이트 탈락 항목, LLM이 본 뉴스, 종목별 지표)
+    """
     with SessionLocal() as s:
         rows = (s.query(DecisionLog).order_by(DecisionLog.id.desc()).limit(limit).all())
         out = []
         for d in rows:
             llm = d.llm_analysis or {}
+            collected = d.collected_data or {}
             out.append({
                 "id": d.id, "cycle_id": str(d.cycle_id),
                 "strategy_version": d.strategy_version, "final_action": d.final_action,
                 "virtual_fills": d.virtual_fills, "risk_checks": d.risk_checks,
                 "outcomes": getattr(d, "outcomes", None) or [],
+                "policy_audit": d.policy_audit or [],
+                "quote_errors": {
+                    sym: q.get("error")
+                    for sym, q in (collected.get("quotes") or {}).items()
+                    if q.get("error")
+                },
+                "quote_health": collected.get("quote_health"),
+                "dormant_rules": llm.get("dormant_rules", []),
+                # 복기에 필요한 지표만 추린 요약 (전체 signals는 너무 무겁다)
+                "signals_summary": {
+                    sym: {k: m.get(k) for k in (
+                        "current_price", "weight_pct", "target_weight_pct",
+                        "drift_pct", "daily_change_pct", "per", "pbr",
+                        "news_sentiment", "drawdown_from_avg")}
+                    for sym, m in ((d.signals or {}).get("symbols") or {}).items()
+                },
                 "review_note": d.review_note or "",
                 "llm": {"model": llm.get("model"),
-                        "summary": llm.get("market_summary", "")[:200],
+                        "summary": llm.get("market_summary", "")[:300],
+                        # LLM이 실제로 본 기사 — 판단 근거의 원본
+                        "news_used": llm.get("news_used", {}),
                         "stocks": [{"symbol": st.get("symbol"),
                                     "sentiment": st.get("sentiment"),
                                     "confidence": st.get("effective_confidence"),
-                                    "gate_passed": st.get("gate_passed")}
+                                    "raw_confidence": st.get("confidence"),
+                                    "gate_passed": st.get("gate_passed"),
+                                    # 어떤 검증 항목에서 떨어졌는가
+                                    "gate_failed": [k for k, v in
+                                                    (st.get("gate_checks") or {}).items()
+                                                    if not v],
+                                    "evidence_ids": st.get("evidence_ids", []),
+                                    "reasoning": st.get("reasoning", ""),
+                                    "counter_evidence": st.get("counter_evidence", "")}
                                    for st in llm.get("stocks", [])]},
                 "created_at": str(d.created_at),
             })
         return out
-
 
 class ReviewNote(BaseModel):
     note: str
