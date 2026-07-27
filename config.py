@@ -11,7 +11,9 @@ class Settings:
     ROUTER_MODEL: str = os.getenv("ROUTER_MODEL", "gpt-4o-mini")  # 의도 분류(경량)
     MAIN_MODEL: str = os.getenv("MAIN_MODEL", "gpt-4o")           # 본 답변/구조화 출력
 
-    # News
+    # News — 국내 종목 뉴스는 네이버 검색 API 사용 (Tavily는 Phase 1 챗봇용으로 유지)
+    NAVER_CLIENT_ID: str = os.getenv("NAVER_CLIENT_ID", "")
+    NAVER_CLIENT_SECRET: str = os.getenv("NAVER_CLIENT_SECRET", "")
     TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "")
 
     # Broker — "mock" | "kis" | (Phase 2) "toss"

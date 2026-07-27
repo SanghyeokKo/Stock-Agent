@@ -40,18 +40,26 @@ def collect_market_state() -> dict:
     positions = get_order_broker().get_balance()
     holdings = [p.to_dict() for p in positions]
 
-    qb = get_quote_broker()
-    quotes = {}
+    qb = get_quote_broker()          # 아래 시장지표(코스피 등락률)에서 계속 사용
     with SessionLocal() as s:
         strat = s.query(Strategy).filter_by(is_active=True).first()
         watch = set((strat.targets or {}).keys()) if strat else set()
-    for sym in watch | {h["symbol"] for h in holdings}:
-        try:
-            q = qb.get_domestic_quote(sym)
-            quotes[sym] = {"price": q.price, "change_rate": q.change_rate,
-                           "name": getattr(q, "name", sym)}
-        except Exception as e:
-            quotes[sym] = {"price": None, "change_rate": None, "error": str(e)}
+    target_symbols = sorted(watch | {h["symbol"] for h in holdings})
+
+    # 시세는 단일 실패점을 두지 않는다: 시세 브로커(토스) 실패 시 주문 브로커(KIS) 폴백
+    from brokers.quotes import get_quotes_resilient, summarize_quote_health
+    quotes = get_quotes_resilient(target_symbols)
+    quote_health = summarize_quote_health(quotes)
+
+    if quote_health["all_failed"]:
+        # 데이터 없이 내리는 '아무것도 안 함'은 판단이 아니라 사고다.
+        # 여기서 예외를 던지면 run_cycle이 aborted_collect_failed 로 기록한다.
+        raise RuntimeError(
+            f"전 종목 시세 조회 실패 — 사이클 중단. 사유: {quote_health['first_error']}")
+    if quote_health["failed"]:
+        print(f"[cycle] ⚠️ 시세 실패 종목: {quote_health['failed']}")
+    if quote_health["fallback_used"]:
+        print(f"[cycle] ℹ️ KIS 폴백 사용: {quote_health['fallback_used']}")
 
     # ── Step 4: 예수금 실제 조회 (실패 시 사이클 중단 — 기준점 없는 판단 금지) ──
     from brokers.cash import get_cash_balance
@@ -88,6 +96,7 @@ def collect_market_state() -> dict:
     return {"holdings": holdings, "quotes": quotes, "cash": cash,
             "fundamentals": fundamentals, "sector_pers": sector_pers,
             "market_daily_change_pct": market_change,
+            "quote_health": quote_health,
             "collected_at": datetime.now(timezone.utc).isoformat()}
 
 

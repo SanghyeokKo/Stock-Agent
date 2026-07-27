@@ -73,21 +73,38 @@ def get_account_totals() -> dict:
     }
 
 
-def _fetch_balance_row(broker) -> dict:
-    body = broker._get(
-        "/uapi/domestic-stock/v1/trading/inquire-balance",
-        tr_id="VTTC8434R",
-        params={
-            "CANO": settings.KIS_ACCOUNT_NO,
-            "ACNT_PRDT_CD": settings.KIS_ACCOUNT_PRDT,
-            "AFHR_FLPR_YN": "N", "OFL_YN": "", "INQR_DVSN": "02",
-            "UNPR_DVSN": "01", "FUND_STTL_ICLD_YN": "N",
-            "FNCG_AMT_AUTO_RDPT_YN": "N", "PRCS_DVSN": "01",
-            "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
-        },
-    )
-    rows = body.get("output2") or []
-    return rows[0] if rows else {}
+def _fetch_balance_row(broker, retries: int = 2, backoff: float = 1.5) -> dict:
+    """잔고 TR 조회 — 일시적 5xx는 재시도한다.
+
+    KIS는 부하가 몰리면 500을 반환하는 경우가 있다. 한 번의 일시 오류로
+    사이클 전체를 중단시키면 무인 운영이 성립하지 않으므로 짧게 재시도한다.
+    (재시도 후에도 실패하면 그때는 중단하는 것이 맞다 — 예수금 없이 판단 금지)
+    """
+    import time
+
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            body = broker._get(
+                "/uapi/domestic-stock/v1/trading/inquire-balance",
+                tr_id="VTTC8434R",
+                params={
+                    "CANO": settings.KIS_ACCOUNT_NO,
+                    "ACNT_PRDT_CD": settings.KIS_ACCOUNT_PRDT,
+                    "AFHR_FLPR_YN": "N", "OFL_YN": "", "INQR_DVSN": "02",
+                    "UNPR_DVSN": "01", "FUND_STTL_ICLD_YN": "N",
+                    "FNCG_AMT_AUTO_RDPT_YN": "N", "PRCS_DVSN": "01",
+                    "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
+                },
+            )
+            rows = body.get("output2") or []
+            return rows[0] if rows else {}
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                time.sleep(backoff * (attempt + 1))   # 1.5s → 3.0s
+                continue
+    raise last_err
 
 
 def debug_cash_fields() -> dict:
