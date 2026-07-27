@@ -26,6 +26,11 @@ class Settings:
     KIS_ACCOUNT_NO: str = os.getenv("KIS_ACCOUNT_NO", "")
     KIS_ACCOUNT_PRDT: str = os.getenv("KIS_ACCOUNT_PRDT", "01")
 
+    # ── 토스증권 OpenAPI (시세 전용) ──
+    TOSS_CLIENT_ID: str = os.getenv("TOSS_CLIENT_ID", "")
+    TOSS_CLIENT_SECRET: str = os.getenv("TOSS_CLIENT_SECRET", "")
+    QUOTE_BROKER_PROVIDER: str = os.getenv("QUOTE_BROKER_PROVIDER", "kis").lower()
+
     # RAG
     RAG_PDF_PATH: str = os.getenv("RAG_PDF_PATH", "data/financial_guide.pdf")
     VECTOR_DB_DIR: str = os.getenv("VECTOR_DB_DIR", ".chroma")
