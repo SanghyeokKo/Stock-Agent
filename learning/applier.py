@@ -34,13 +34,29 @@ def apply_proposal(proposal_id: int, note: str = "",
             raise ApplyError("활성 전략 없음")
 
         if p.kind == "target_change":
-            after = dict(p.payload.get("targets_after") or {})
-            # ── 사람이 조정한 비중으로 덮어쓰기 (0이면 편입 취소) ──
-            for sym, w in overrides.items():
-                if w <= 0:
-                    after.pop(sym, None)
-                else:
-                    after[sym] = round(float(w), 1)
+            # payload의 targets_after는 '제안 생성 시점'의 스냅샷이라 낡을 수 있다.
+            # 같은 발굴에서 나온 제안을 여러 개 승인하면 뒤엣것이 앞엣것을 지운다.
+            # → 통째로 교체하지 말고, 현재 목표비중에 이 제안의 변경분만 얹는다.
+            after = dict(strat.targets or {})
+            picks = p.payload.get("picks") or []
+            if picks:
+                for pick in picks:
+                    sym = pick.get("symbol")
+                    if not sym:
+                        continue
+                    w = overrides.get(sym, pick.get("proposed_weight_pct", 0))
+                    if w and float(w) > 0:
+                        after[sym] = round(float(w), 1)
+                    else:
+                        after.pop(sym, None)      # 0%면 편입 취소/종목 제외
+            else:
+                # picks가 없는 옛 형식 제안은 기존 방식으로 처리
+                after = dict(p.payload.get("targets_after") or {})
+                for sym, w in overrides.items():
+                    if w <= 0:
+                        after.pop(sym, None)
+                    else:
+                        after[sym] = round(float(w), 1)
             if sum(after.values()) > 95:
                 raise ApplyError("주식 목표비중 합계가 95%를 초과 — 현금 여력 부족")
             strat.targets = after
