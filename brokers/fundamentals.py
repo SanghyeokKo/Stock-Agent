@@ -16,12 +16,17 @@ from typing import Optional
 
 
 def _broker():
-    try:
-        from brokers.factory import get_quote_broker
-        return get_quote_broker()
-    except ImportError:
-        from brokers.factory import get_broker
-        return get_broker()
+    """재무지표(PER/PBR/EPS/BPS)는 KIS TR로만 조회 가능 → 항상 주문 브로커(KIS).
+
+    시세는 토스로 옮겼지만 재무지표는 KIS에만 있다.
+    get_quote_broker()를 쓰면 TossClient가 반환되어 조회가 전부 실패한다.
+    """
+    from brokers import factory
+    for name in ("get_order_broker", "get_broker"):
+        fn = getattr(factory, name, None)
+        if fn:
+            return fn()
+    raise RuntimeError("brokers.factory에 get_broker/get_order_broker가 없음")
 
 
 def _f(v) -> Optional[float]:
