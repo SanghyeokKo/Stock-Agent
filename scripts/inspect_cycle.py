@@ -84,7 +84,9 @@ def inspect(d: DecisionLog):
             for i in ids:
                 item = news_used.get(i)
                 if item:
-                    print(f"      {i}  {item['title'][:50]}")
+                    # 시황 기사를 개별 종목 감성 근거로 인용한 경우 눈에 띄게 한다
+                    mw = " ⚠️시황" if item.get("is_market_wide") else ""
+                    print(f"      {i}{mw}  {item['title'][:50]}")
                 else:
                     print(f"      {i}  ⚠️ 수집 목록에 없는 번호 (환각)")
         elif urls:
@@ -133,7 +135,8 @@ def inspect(d: DecisionLog):
             src = (urlparse(it.get("url", "")).netloc or "").replace("www.", "")
         except Exception:
             pass
-        print(f"  {nid} [{it.get('symbol')}] {it.get('title', '')[:50]}")
+        tag = " [시황]" if it.get("is_market_wide") else ""
+        print(f"  {nid} [{it.get('symbol')}]{tag} {it.get('title', '')[:50]}")
         print(f"       {src}  {it.get('published_at', '')}")
 
 

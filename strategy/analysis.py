@@ -24,7 +24,12 @@ class StockAnalysis(BaseModel):
     event_tags: list[str] = Field(description="예: 실적발표, 규제리스크, 신제품")
     reasoning: str = Field(description="근거 (50자 이상)")
     counter_evidence: str = Field(description="이 판단이 틀릴 수 있는 이유 (30자 이상)")
-    invalidation_condition: str = Field(description="이 판단을 폐기해야 하는 상황 (20자 이상)")
+    invalidation_condition: str = Field(
+        description=(
+            "이 판단을 폐기해야 하는 조건. 관측 가능한 사건·수치(트리거)와 그때의 대응을 "
+            "모두 담은 한 문장 이상, 20자 이상. "
+            "예: '2분기 영업이익이 시장 컨센서스를 10% 이상 하회하거나 주가가 5일선을 "
+            "종가 기준으로 이탈하면 이 판단을 폐기한다.'"))
     max_loss_scenario: str = Field(description="최악의 경우 예상 손실 상황 (20자 이상)")
     evidence_ids: list[str] = Field(
         description="인용한 뉴스 번호만 (예: N1, N3). [수집된 뉴스]에 있는 번호만 사용")
@@ -140,7 +145,9 @@ def analyze(collected: dict, signals: dict,
         )
     news_lines = []
     for nid, it in id_to_item.items():
-        news_lines.append(f"- {nid} [{it['symbol']}] {it['title']}\n"
+        # 시황 기사는 표시해 둔다 — 개별 종목 감성 근거로 오용하는 사례가 반복됐다
+        tag = " [시황]" if it.get("is_market_wide") else ""
+        news_lines.append(f"- {nid} [{it['symbol']}]{tag} {it['title']}\n"
                           f"  {_mask_injection(it['content'])}")
 
     system = (
@@ -155,6 +162,12 @@ def analyze(collected: dict, signals: dict,
         "(6) market_summary와 reasoning 등 모든 텍스트 필드는 반드시 한국어로 작성하라."
         "(7) 뉴스는 최근 7일 이내 기사다. 주가와 무관한 내용(채용/신제품 리뷰/사회공헌 등)은 "
         "판단 근거로 쓰지 말고, 그런 기사뿐이라면 confidence를 0.3 이하로 낮춰라."
+        "(8) [시황] 표시가 붙은 기사는 시장 전체를 다룬 것이지 그 종목의 기사가 아니다. "
+        "시장 배경으로만 참고하고 개별 종목 sentiment의 주된 근거로 삼지 마라. "
+        "[시황] 기사밖에 없는 종목은 sentiment 0에 가깝게, confidence 0.3 이하로 평가하라."
+        "(9) invalidation_condition은 '실적 악화 시' 같은 단문이 아니라, "
+        "관측 가능한 사건이나 수치(트리거)와 그때 어떻게 하겠다는 대응을 모두 담은 "
+        "완결된 문장으로 작성하라."
     )
     user = (f"[계산된 시그널]\n" + "\n".join(sig_lines) +
             f"\n\n[수집된 뉴스]\n" + ("\n".join(news_lines) or "(수집된 뉴스 없음)") +
@@ -185,7 +198,9 @@ def analyze(collected: dict, signals: dict,
 
     # LLM이 무엇을 보고 판단했는지 기록 — 없으면 사후 검증이 불가능하다
     news_used = {nid: {"symbol": v["symbol"], "title": v["title"],
-                       "url": v["url"], "published_at": v.get("published_at")}
+                       "url": v["url"], "published_at": v.get("published_at"),
+                       # 시황 기사가 개별 종목 근거로 인용됐는지 사후에 보기 위함
+                       "is_market_wide": bool(v.get("is_market_wide"))}
                  for nid, v in id_to_item.items()}
 
     return {"model": settings.MAIN_MODEL, "market_summary": result.market_summary,

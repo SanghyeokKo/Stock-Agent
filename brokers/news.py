@@ -12,6 +12,8 @@
 - 내부 _fetch()는 (items, meta)를 반환해 실패 원인을 남긴다.
   운영 경로(search_news)는 예외 없이 빈 배열을 주되, 진단 경로는 meta로 원인을 본다.
   '조용한 실패'는 자동매매에서 가장 위험하다.
+- 종목 고유 기사를 시황 기사보다 앞세운다(_relevance_rank). 단 배제하지는 않는다 —
+  급락장처럼 시장이 개별 종목을 지배하는 날이 있으므로 시황도 1건까지 남긴다.
 
 반환 형태는 기존 Tavily 수집과 동일한 [{title, url, content}] 이므로
 analysis.py의 출처 검증 게이트 등 나머지 로직은 수정할 필요가 없다.
@@ -43,6 +45,23 @@ PREFERRED_DOMAINS = (
 
 # 종목명만으로 검색하면 채용·신제품·스포츠 기사가 섞이므로 금융 키워드로 한정한다.
 QUERY_SUFFIX = "주가"
+
+# 시황(시장 전체) 기사 판정 키워드.
+# "마감"·"초반"은 단독으로 쓰면 오탐이 나므로 "장 마감"처럼 붙여서만 인정한다.
+MARKET_KEYWORDS = (
+    "코스피", "코스닥", "증시", "지수", "장 초반", "장 마감", "장 중반",
+    "개장", "폐장", "사이드카", "서킷브레이커", "뉴욕증시", "나스닥", "다우지수",
+    "외국인 순매수", "외국인 순매도", "기관 순매수", "기관 순매도",
+)
+
+# 종목 기사가 부족해도 시황으로 채우지 않는다 —
+# 노이즈 3건보다 종목 기사 1건이 낫고, 뉴스가 적으면 LLM이 스스로 확신도를 낮춘다.
+MAX_MARKET_WIDE = 1
+
+# 종목 검색은 후처리 랭킹이 고를 후보 풀을 넓게 잡는다(최신순 상위를 시황이 독식하므로).
+STOCK_OVERSAMPLE = 40
+
+_NORM_RE = re.compile(r"[^0-9a-z가-힣]")
 
 
 def _clean(text: str) -> str:
@@ -80,18 +99,84 @@ def _preference_rank(url: str) -> int:
     return 0 if any(p in d for p in PREFERRED_DOMAINS) else 1
 
 
-def _fetch(query: str, display: int, days: int, oversample: int) -> tuple[list[dict], dict]:
+def _norm(text: str) -> str:
+    """공백·기호 제거 + 소문자 — 'SK 하이닉스'와 'SK하이닉스'를 같게 본다."""
+    return _NORM_RE.sub("", (text or "").lower())
+
+
+def _has_name(text: str, name: str) -> bool:
+    """정규화 후 종목명 전체가 포함되는가.
+
+    '전자'·'금융' 같은 접미어를 떼는 별칭 추정은 하지 않는다 — 오탐이 크고,
+    이 판정은 하드 필터가 아니라 정렬 키라 놓쳐도 순서만 밀린다.
+    """
+    n = _norm(name)
+    return bool(n) and n in _norm(text)
+
+
+def _is_market_wide(title: str, content: str, name: str) -> bool:
+    """시황 기사인가 = 시황 키워드가 있고, 제목이 이 종목 얘기가 아님.
+
+    '삼성전자, 코스피 상승 견인'처럼 제목에 종목명이 있으면 시황이 아니다.
+    """
+    if not name:
+        return False
+    if _has_name(title, name):
+        return False
+    blob = _norm(f"{title} {content}")
+    return any(_norm(k) in blob for k in MARKET_KEYWORDS)
+
+
+def _relevance_rank(item: dict, name: str) -> int:
+    """종목 관련성 순위 (작을수록 우선).
+
+    0 제목에 종목명 / 1 본문에만 종목명 / 2 본문에만 + 시황 / 3 종목명 없음
+    name이 없으면(범용 검색) 전부 0 — 기존 동작을 바꾸지 않는다.
+    """
+    if not name:
+        return 0
+    if item["name_in_title"]:
+        return 0
+    if _has_name(item.get("content", ""), name):
+        return 2 if item["is_market_wide"] else 1
+    return 3
+
+
+def _select(items: list[dict], display: int, max_market_wide: int) -> tuple[list[dict], int]:
+    """관련성 순으로 정렬된 목록에서 display개를 고른다. 시황은 상한까지만.
+
+    반환: (선택된 목록, 시황 상한으로 버린 개수)
+    """
+    out: list[dict] = []
+    used = dropped = 0
+    for it in items:
+        if len(out) >= display:
+            break
+        if it["is_market_wide"]:
+            if used >= max_market_wide:
+                dropped += 1
+                continue
+            used += 1
+        out.append(it)
+    return out, dropped
+
+
+def _fetch(query: str, display: int, days: int, oversample: int,
+           name: str = "") -> tuple[list[dict], dict]:
     """실제 호출 + 정제. 반환: (items, meta).
 
+    name을 주면 종목 관련성 랭킹과 시황 상한이 적용된다(종목 뉴스 경로).
     meta에는 실패 원인과 단계별 개수를 담는다 — 왜 0건인지 추적하기 위함.
     """
     meta: dict = {
         "endpoint": ENDPOINT,
-        "query": query, "days": days,
+        "query": query, "days": days, "name": name,
         "client_id_set": bool(os.getenv("NAVER_CLIENT_ID")),
         "client_secret_set": bool(os.getenv("NAVER_CLIENT_SECRET")),
         "http_status": None, "error": None,
         "total_from_api": 0, "after_recency": 0, "after_dedupe": 0,
+        # 왜 3건이 1건이 되었는지 보이게 한다 (조용한 실패 금지)
+        "name_in_title": 0, "market_wide_seen": 0, "market_wide_dropped": 0,
         "server_time_kst": datetime.now(KST).isoformat(),
     }
 
@@ -137,40 +222,55 @@ def _fetch(query: str, display: int, days: int, oversample: int) -> tuple[list[d
         if key in seen:
             continue
         seen.add(key)
+        content = _clean(it.get("description", ""))[:300]
         cleaned.append({
             "title": title,
             "url": it.get("originallink") or it.get("link") or "",
-            "content": _clean(it.get("description", ""))[:300],
+            "content": content,
             "published_at": it.get("pubDate", ""),
+            "name_in_title": _has_name(title, name) if name else False,
+            "is_market_wide": _is_market_wide(title, content, name),
         })
     meta["after_dedupe"] = len(cleaned)
+    meta["name_in_title"] = sum(1 for c in cleaned if c["name_in_title"])
+    meta["market_wide_seen"] = sum(1 for c in cleaned if c["is_market_wide"])
 
-    cleaned.sort(key=lambda x: _preference_rank(x["url"]))   # 금융 매체 우선
-    return cleaned[:display], meta
+    # 종목 관련성 우선, 동순위는 금융 매체 우선.
+    # 파이썬은 안정 정렬이라 동순위 안에서는 API가 준 최신순이 유지된다.
+    cleaned.sort(key=lambda x: (_relevance_rank(x, name), _preference_rank(x["url"])))
+    selected, dropped = _select(cleaned, display, MAX_MARKET_WIDE)
+    meta["market_wide_dropped"] = dropped
+    return selected, meta
 
 
 def search_news(query: str, display: int = 3, days: int = 7,
-                oversample: int = 20) -> list[dict]:
-    """뉴스 검색 → [{title, url, content, published_at}].
+                oversample: int = 20, name: str = "") -> list[dict]:
+    """뉴스 검색 → [{title, url, content, published_at, name_in_title, is_market_wide}].
 
-    oversample 개를 받아 (최신성 → 중복 제거 → 금융매체 우선) 정제 후 display 개 반환.
-    검색 상단에 광고성/중복 기사가 끼는 경우가 많아 사후 정제가 필요하다.
+    oversample 개를 받아 (최신성 → 중복 제거 → 관련성·매체 정렬 → 시황 상한)
+    정제 후 display 개 반환. 검색 상단에 시황·중복 기사가 끼는 경우가 많아
+    사후 정제가 필요하다. name을 주면 종목 관련성 랭킹이 적용된다.
     """
-    items, _ = _fetch(query, display, days, oversample)
+    items, _ = _fetch(query, display, days, oversample, name)
     return items
 
 
 def search_news_with_meta(query: str, display: int = 3, days: int = 7,
-                          oversample: int = 20) -> tuple[list[dict], dict]:
+                          oversample: int = 20, name: str = "") -> tuple[list[dict], dict]:
     """진단용 — 결과와 함께 실패 원인/단계별 개수를 반환."""
-    return _fetch(query, display, days, oversample)
+    return _fetch(query, display, days, oversample, name)
 
 
 def search_stock_news(name: str, display: int = 3, days: int = 7) -> list[dict]:
-    """종목명으로 금융 뉴스 검색 — 종목명 단독 검색의 노이즈를 줄인다."""
+    """종목명으로 금융 뉴스 검색 — 종목명 단독 검색의 노이즈를 줄인다.
+
+    네이버가 '삼성전자 주가'를 느슨하게 매칭해 시황 기사를 최신순 상위에 쏟아내므로,
+    후보를 넓게 받아(STOCK_OVERSAMPLE) 종목 고유 기사를 앞세운 뒤 자른다.
+    """
     if not name:
         return []
-    return search_news(f"{name} {QUERY_SUFFIX}", display=display, days=days)
+    return search_news(f"{name} {QUERY_SUFFIX}", display=display, days=days,
+                       oversample=STOCK_OVERSAMPLE, name=name)
 
 
 def search_stock_news_batch(names_by_symbol: dict[str, str], display: int = 3,
