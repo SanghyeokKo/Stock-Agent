@@ -275,14 +275,16 @@ function ReviewBox({ d }) {
       <div className="text-xs text-muted mb-1.5">
         복기 메모 {d.review_note ? "✅" : (d.virtual_fills?.length ? "⚠️ 미작성" : "")}
       </div>
-      <div className="flex gap-2">
-        <input value={note} onChange={(e) => setNote(e.target.value)}
-          placeholder="이 판단에 대한 복기 (왜 맞았나/틀렸나)"
-          className="flex-1 bg-ink border border-ink-line rounded px-3 py-1.5 text-xs
-                     placeholder:text-muted focus:outline-none focus:border-gold/50" />
+      <div className="flex gap-2 items-start">
+        <textarea value={note} onChange={(e) => setNote(e.target.value)}
+          rows={note ? Math.min(14, note.split("\n").length + 1) : 6}
+          placeholder={"[판단] 승인 / 거부 / 해당없음\n[상황] \n[평가] \n[★발견] \n[의문] \n[결과] (3~5일 뒤 기입)"}
+          className="flex-1 bg-ink border border-ink-line rounded px-3 py-2 text-xs
+                     leading-relaxed font-mono whitespace-pre-wrap resize-y
+                     placeholder:text-muted/70 focus:outline-none focus:border-gold/50" />
         <button onClick={() => save.mutate()} disabled={save.isPending}
           className="px-3 py-1.5 rounded text-xs bg-paper hover:bg-ink-line
-                     disabled:opacity-40 transition">
+                     disabled:opacity-40 transition shrink-0">
           {save.isPending ? "저장중" : "저장"}
         </button>
       </div>
