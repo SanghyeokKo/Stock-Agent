@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from db.database import SessionLocal
 from db.models import Strategy, StockMaster, StrategyProposal
 from discovery.screener import Candidate, ScreenCriteria, screen
-from strategy.analysis import FORBIDDEN_OUTPUT, _collect_news, _mask_injection
+from strategy.analysis import _collect_news, _mask_injection, find_forbidden
 
 MAX_NEW_WEIGHT = 15.0        # 신규 편입 종목의 최대 제안 비중(%) — 안전 상한
 MIN_CONFIDENCE = 0.6         # 이 미만 확신도는 제안하지 않음
@@ -39,7 +39,7 @@ def _gate(p: StockPick, allowed_urls: set, tradable: set) -> dict:
         "반대근거_제시": len(p.counter_evidence) >= 30,
         "무효화조건_명시": len(p.invalidation_condition) >= 20,
         "출처_실재": bool(p.evidence_urls) and all(u in allowed_urls for u in p.evidence_urls),
-        "위험문구_없음": not any(w in p.rationale for w in FORBIDDEN_OUTPUT),
+        "위험문구_없음": not find_forbidden(p.rationale),
         "확신도_충족": p.confidence >= MIN_CONFIDENCE,
         "비중_상한": p.proposed_weight_pct <= MAX_NEW_WEIGHT,
     }
@@ -129,7 +129,9 @@ def run_discovery(criteria: Optional[ScreenCriteria] = None) -> dict:
     passed, rejected = [], []
     for p in result.picks:
         checks = _gate(p, allowed_urls, tradable)
-        item = {**p.model_dump(), "gate_checks": checks, "gate_passed": all(checks.values())}
+        item = {**p.model_dump(), "gate_checks": checks, "gate_passed": all(checks.values()),
+                # 걸린 위험문구를 남겨야 오탐 여부를 사후에 판별할 수 있다
+                "forbidden_hits": find_forbidden(p.rationale)}
         (passed if item["gate_passed"] else rejected).append(item)
 
     if not passed:

@@ -75,6 +75,9 @@ def inspect(d: DecisionLog):
         failed = [k for k, v in checks.items() if not v]
         if failed:
             print(f"    ❌ 탈락 항목: {failed}")
+        # 위험문구는 '무엇이 걸렸는지'를 봐야 오탐 판별이 된다
+        for h in st.get("forbidden_hits") or []:
+            print(f"    ⚠️ 위험문구 매칭 → {h}")
 
         # 인용 근거 — 번호 방식(신규)과 URL 방식(구버전) 모두 표시
         ids = st.get("evidence_ids") or []
@@ -99,6 +102,9 @@ def inspect(d: DecisionLog):
             val = st.get(field) or ""
             flag = "OK" if len(val) >= need else f"❌ {len(val)}/{need}자"
             print(f"    {field:24s} {flag}")
+            # 원문 전체를 보여준다 — 요약본만으로는 게이트 오탐을 눈으로 못 잡는다
+            if val:
+                print(f"      └ {val}")
 
     # ── 4. 휴면 규칙 ─────────────────────────────────
     dormant = llm.get("dormant_rules") or []

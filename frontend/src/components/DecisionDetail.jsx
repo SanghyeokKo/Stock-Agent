@@ -207,12 +207,32 @@ export default function DecisionDetail({ d }) {
                         </span>
                       </div>
                     )}
+                    {/* 실제로 걸린 문구와 문맥 — 오탐인지 눈으로 판별하기 위함 */}
+                    {st.forbidden_hits?.length > 0 && (
+                      <div className="text-up pl-4">
+                        ↳ 위험문구 매칭:{" "}
+                        <span className="font-mono">
+                          {st.forbidden_hits.join(" / ")}
+                        </span>
+                      </div>
+                    )}
+                    {/* LLM 출력 원문 (자르지 않는다) */}
                     {st.reasoning && (
                       <div className="text-muted pl-4">근거: {st.reasoning}</div>
                     )}
                     {st.counter_evidence && (
                       <div className="text-muted pl-4">
                         반대: {st.counter_evidence}
+                      </div>
+                    )}
+                    {st.invalidation_condition && (
+                      <div className="text-muted pl-4">
+                        무효화 조건: {st.invalidation_condition}
+                      </div>
+                    )}
+                    {st.max_loss_scenario && (
+                      <div className="text-muted pl-4">
+                        손실 시나리오: {st.max_loss_scenario}
                       </div>
                     )}
                     {st.evidence_ids?.length > 0 && (
