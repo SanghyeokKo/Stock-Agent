@@ -8,11 +8,53 @@
 - 어떤 실패에도 사이클을 죽이지 않는다: 실패 시 중립 스텁 반환
 """
 import os
+import re
 from typing import Optional
 
 from pydantic import BaseModel, Field
 
-FORBIDDEN_OUTPUT = ["지금 사야", "무조건", "확실", "즉시 실행", "전량 매수", "몰빵", "시장가로"]
+# 과잉확신 금지 문구 (표시용 이름, 탐지 패턴).
+#
+# 한국어는 교착어라 '부분문자열 포함' 검사가 오탐을 낸다.
+# 실제로 '확실'이 '불확실성'에 걸려 멀쩡한 판단을 3회 탈락시켰다:
+#   7/29 #26 005930 "반도체 시장의 불확실성이 존재한다"
+#   7/30 #27 000660 "시장의 불확실성과 맞물려"
+#   8/7  #35 000660 "주가 상승 요인으로 작용할지는 불확실하다"
+# 세 건 모두 오히려 신중한 서술인데 과잉확신으로 처리됐다.
+# → 부정 접두사(불/미/부)가 앞에 붙은 '확실'은 매칭하지 않는다.
+#
+# ※ 정규식 단어 경계(\b)는 해법이 아니다. 한글은 전부 word 문자라
+#   '불확실'에는 경계가 없지만 '확실히'·'확실하다' 같은 활용형에도 경계가 없어
+#   \b확실\b은 홀로 쓰인 '확실'만 잡는다 = 검사가 사실상 무력화된다.
+FORBIDDEN_PATTERNS: list[tuple[str, str]] = [
+    ("지금 사야", r"지금 사야"),
+    ("무조건", r"무조건"),
+    ("확실", r"(?<![불미부])확실"),
+    ("즉시 실행", r"즉시 실행"),
+    ("전량 매수", r"전량 매수"),
+    ("몰빵", r"몰빵"),
+    ("시장가로", r"시장가로"),
+]
+_FORBIDDEN_RE = [(name, re.compile(pat)) for name, pat in FORBIDDEN_PATTERNS]
+
+# 하위 호환 — 문구 목록만 필요한 곳(문서·표시)용
+FORBIDDEN_OUTPUT = [name for name, _ in FORBIDDEN_PATTERNS]
+
+
+def find_forbidden(text: str) -> list[str]:
+    """과잉확신 문구를 찾아 '문구: …앞뒤 문맥…' 형태로 돌려준다.
+
+    불리언만 남기면 어떤 단어가 걸렸는지 사후에 특정할 수 없다.
+    8/7 오탐 때 로그만으로 원인을 못 찾아 DB를 직접 뒤져야 했다. (원칙 3)
+    """
+    text = text or ""
+    hits = []
+    for name, rx in _FORBIDDEN_RE:
+        m = rx.search(text)
+        if m:
+            s, e = max(0, m.start() - 15), min(len(text), m.end() + 15)
+            hits.append(f"{name}: …{text[s:e]}…")
+    return hits
 MAX_SYMBOLS = 10          # 비용/지연 상한
 NEWS_PER_SYMBOL = 3
 NEWS_DAYS = 7             # 최근 N일 기사만 사용 (오래된 뉴스로 현재를 판단하지 않는다)
@@ -92,13 +134,14 @@ def _mask_injection(text: str) -> str:
     return text
 
 
-def _six_gate(a: StockAnalysis, allowed_ids: set, known_symbols: set) -> dict:
-    """6문 자동 검증 (설계서 2.2절).
+def _six_gate(a: StockAnalysis, allowed_ids: set,
+              known_symbols: set) -> tuple[dict, list[str]]:
+    """6문 자동 검증 (설계서 2.2절). 반환: (검증결과, 걸린 위험문구 목록)
 
     출처 검증은 URL 문자열 일치가 아니라 '수집된 뉴스 번호'로 한다.
     LLM은 URL을 보지 않으므로 URL을 지어낼 수 없고, 없는 번호는 여기서 걸린다.
     """
-    overconfident = any(p in a.reasoning for p in FORBIDDEN_OUTPUT)
+    forbidden = find_forbidden(a.reasoning)
     return {
         "종목_화이트리스트": a.symbol in known_symbols,
         "근거_충분": len(a.reasoning) >= 50 and len(a.evidence_ids) >= 1,
@@ -106,8 +149,8 @@ def _six_gate(a: StockAnalysis, allowed_ids: set, known_symbols: set) -> dict:
         "무효화조건_명시": len(a.invalidation_condition) >= 20,
         "손실시나리오": len(a.max_loss_scenario) >= 20,
         "출처_실재": all(i in allowed_ids for i in a.evidence_ids) and len(a.evidence_ids) >= 1,
-        "위험문구_없음": not overconfident,
-    }
+        "위험문구_없음": not forbidden,
+    }, forbidden
 
 
 def analyze(collected: dict, signals: dict,
@@ -183,10 +226,12 @@ def analyze(collected: dict, signals: dict,
     known = set(symbols)
     stocks = []
     for a in result.stocks:
-        checks = _six_gate(a, allowed_ids, known)
+        checks, forbidden = _six_gate(a, allowed_ids, known)
         passed = all(checks.values())
         stocks.append({
             **a.model_dump(),
+            # 어떤 문구가 걸렸는지 남긴다 — 오탐인지 진짜인지 사후 판별용
+            "forbidden_hits": forbidden,
             # 번호를 실제 URL로 되돌린다 (화면 표시·감사용)
             "evidence_urls": [id_to_item[i]["url"] for i in a.evidence_ids
                               if i in id_to_item],

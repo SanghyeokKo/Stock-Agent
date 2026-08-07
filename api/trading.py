@@ -339,8 +339,14 @@ def decisions(limit: int = 10):
                                                     (st.get("gate_checks") or {}).items()
                                                     if not v],
                                     "evidence_ids": st.get("evidence_ids", []),
+                                    # LLM 출력 원문 전체 — 게이트 오탐을 화면에서
+                                    # 바로 확인하려면 요약이 아니라 원문이 필요하다
                                     "reasoning": st.get("reasoning", ""),
-                                    "counter_evidence": st.get("counter_evidence", "")}
+                                    "counter_evidence": st.get("counter_evidence", ""),
+                                    "invalidation_condition": st.get("invalidation_condition", ""),
+                                    "max_loss_scenario": st.get("max_loss_scenario", ""),
+                                    # 위험문구_없음 탈락 시 실제로 걸린 문구와 문맥
+                                    "forbidden_hits": st.get("forbidden_hits", [])}
                                    for st in llm.get("stocks", [])]},
                 "created_at": str(d.created_at),
             })
