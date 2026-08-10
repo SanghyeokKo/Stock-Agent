@@ -142,8 +142,27 @@ def inspect(d: DecisionLog):
         except Exception:
             pass
         tag = " [시황]" if it.get("is_market_wide") else ""
-        print(f"  {nid} [{it.get('symbol')}]{tag} {it.get('title', '')[:50]}")
+        # 여러 종목이 함께 문 기사 — 고유 기사가 없어 부득이 공유된 경우다
+        syms = it.get("symbols") or [it.get("symbol")]
+        if len(syms) > 1:
+            tag += " [공통]"
+        print(f"  {nid} [{', '.join(str(s) for s in syms)}]{tag} "
+              f"{it.get('title', '')[:50]}")
         print(f"       {src}  {it.get('published_at', '')}")
+
+    # 수집 실패는 '기사가 없는 날'과 겉보기가 같다 — 반드시 구분해서 보여준다
+    for sym, err in (llm.get("news_errors") or {}).items():
+        print(f"  ⚠️ 뉴스 수집 실패 [{sym}] {err}")
+
+    # ── 9. 같은 기사, 반대 감성 ────────────────────────
+    conflicts = llm.get("shared_evidence_conflicts") or []
+    if conflicts:
+        print(f"\n[9] 같은 기사에 상반된 감성 ({len(conflicts)}건)")
+        print("  ※ 비교 기사라면 정상일 수 있습니다. reasoning에 차이의 근거가 있는지 보세요")
+        for c in conflicts:
+            pairs = ", ".join(f"{s} {v:+.2f}" for s, v in c["sentiments"].items())
+            print(f"  {c['news_id']} {c['title'][:50]}")
+            print(f"       {pairs}")
 
 
 def main():

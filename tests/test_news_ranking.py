@@ -15,6 +15,7 @@ def _item(title, content="", url="https://hankyung.com/x", name="삼성전자"):
         "title": title, "content": content, "url": url, "published_at": "",
         "name_in_title": _has_name(title, name),
         "is_market_wide": _is_market_wide(title, content, name),
+        "dedupe_key": news._title_key(title), "shared_with": [],
     }
 
 

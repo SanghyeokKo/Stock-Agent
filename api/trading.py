@@ -329,6 +329,10 @@ def decisions(limit: int = 10):
                         "summary": llm.get("market_summary", "")[:300],
                         # LLM이 실제로 본 기사 — 판단 근거의 원본
                         "news_used": llm.get("news_used", {}),
+                        # 뉴스 0건이 '기사 없음'인지 '수집 실패'인지 구분
+                        "news_errors": llm.get("news_errors", {}),
+                        # 같은 기사를 근거로 종목마다 반대 감성을 매긴 경우
+                        "shared_evidence_conflicts": llm.get("shared_evidence_conflicts", []),
                         "stocks": [{"symbol": st.get("symbol"),
                                     "sentiment": st.get("sentiment"),
                                     "confidence": st.get("effective_confidence"),
