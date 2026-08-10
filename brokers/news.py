@@ -14,6 +14,8 @@
   '조용한 실패'는 자동매매에서 가장 위험하다.
 - 종목 고유 기사를 시황 기사보다 앞세운다(_relevance_rank). 단 배제하지는 않는다 —
   급락장처럼 시장이 개별 종목을 지배하는 날이 있으므로 시황도 1건까지 남긴다.
+- 두 종목을 함께 다룬 기사는 각 종목의 3칸을 동시에 잠식한다(search_stock_news_batch).
+  배제하지 않고 후순위로만 밀어, 대체할 고유 기사가 있을 때만 자리를 내주게 한다.
 
 반환 형태는 기존 Tavily 수집과 동일한 [{title, url, content}] 이므로
 analysis.py의 출처 검증 게이트 등 나머지 로직은 수정할 필요가 없다.
@@ -22,6 +24,7 @@ import html
 import os
 import re
 import time
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
@@ -62,6 +65,17 @@ MAX_MARKET_WIDE = 1
 STOCK_OVERSAMPLE = 40
 
 _NORM_RE = re.compile(r"[^0-9a-z가-힣]")
+_KEY_RE = re.compile(r"\W+")
+
+
+def _title_key(title: str) -> str:
+    """중복 판정 키 — 제목에서 기호·공백을 뗀 앞 40자.
+
+    같은 기사가 언론사만 바꿔 재배포되면 URL은 다르고 제목은 거의 같으므로
+    URL이 아니라 제목으로 판정한다. 종목 안(_fetch_ranked)과
+    종목 간(search_stock_news_batch)이 같은 키를 써야 판정이 어긋나지 않는다.
+    """
+    return _KEY_RE.sub("", title or "")[:40]
 
 
 def _clean(text: str) -> str:
@@ -161,11 +175,15 @@ def _select(items: list[dict], display: int, max_market_wide: int) -> tuple[list
     return out, dropped
 
 
-def _fetch(query: str, display: int, days: int, oversample: int,
-           name: str = "") -> tuple[list[dict], dict]:
-    """실제 호출 + 정제. 반환: (items, meta).
+def _fetch_ranked(query: str, days: int, oversample: int,
+                  name: str = "") -> tuple[list[dict], dict]:
+    """실제 호출 + 정제 + 관련성 정렬까지. 반환: (ranked, meta).
 
-    name을 주면 종목 관련성 랭킹과 시황 상한이 적용된다(종목 뉴스 경로).
+    display로 자르기 '전' 목록을 돌려주는 이유: 종목 간 중복 배제(배치 수집)가
+    상위 3건만으로는 불가능하다. 공유 기사를 밀어냈을 때 그 자리를 채울
+    후보가 있어야 하고, 그 후보는 잘린 뒤가 아니라 여기 남아 있어야 한다.
+
+    name을 주면 종목 관련성 랭킹이 적용된다(종목 뉴스 경로).
     meta에는 실패 원인과 단계별 개수를 담는다 — 왜 0건인지 추적하기 위함.
     """
     meta: dict = {
@@ -218,7 +236,7 @@ def _fetch(query: str, display: int, days: int, oversample: int,
         title = _clean(it.get("title", ""))
         if not title:
             continue
-        key = re.sub(r"\W+", "", title)[:40]      # 제목 앞부분으로 중복 판정
+        key = _title_key(title)                   # 제목 앞부분으로 중복 판정
         if key in seen:
             continue
         seen.add(key)
@@ -230,6 +248,11 @@ def _fetch(query: str, display: int, days: int, oversample: int,
             "published_at": it.get("pubDate", ""),
             "name_in_title": _has_name(title, name) if name else False,
             "is_market_wide": _is_market_wide(title, content, name),
+            # 종목 간 중복 판정에 재사용 — 소비자(analysis)가 제목 정규화를 다시
+            # 구현하면 두 곳의 기준이 갈려 '같은 기사'가 다르게 판정된다
+            "dedupe_key": key,
+            # 이 기사를 함께 인용한 다른 종목. 배치 수집에서 채워진다.
+            "shared_with": [],
         })
     meta["after_dedupe"] = len(cleaned)
     meta["name_in_title"] = sum(1 for c in cleaned if c["name_in_title"])
@@ -238,7 +261,14 @@ def _fetch(query: str, display: int, days: int, oversample: int,
     # 종목 관련성 우선, 동순위는 금융 매체 우선.
     # 파이썬은 안정 정렬이라 동순위 안에서는 API가 준 최신순이 유지된다.
     cleaned.sort(key=lambda x: (_relevance_rank(x, name), _preference_rank(x["url"])))
-    selected, dropped = _select(cleaned, display, MAX_MARKET_WIDE)
+    return cleaned, meta
+
+
+def _fetch(query: str, display: int, days: int, oversample: int,
+           name: str = "") -> tuple[list[dict], dict]:
+    """_fetch_ranked + display개 선택(시황 상한 적용). 반환: (items, meta)."""
+    ranked, meta = _fetch_ranked(query, days, oversample, name)
+    selected, dropped = _select(ranked, display, MAX_MARKET_WIDE)
     meta["market_wide_dropped"] = dropped
     return selected, meta
 
@@ -273,15 +303,99 @@ def search_stock_news(name: str, display: int = 3, days: int = 7) -> list[dict]:
                        oversample=STOCK_OVERSAMPLE, name=name)
 
 
+def _shared_keys(selected_by_symbol: dict[str, list[dict]]) -> set[str]:
+    """둘 이상의 종목에 동시에 뽑힌 기사 키."""
+    counts: dict[str, int] = defaultdict(int)
+    for items in selected_by_symbol.values():
+        for k in {it["dedupe_key"] for it in items}:   # 종목 안 중복은 이미 제거됨
+            counts[k] += 1
+    return {k for k, c in counts.items() if c >= 2}
+
+
+def _demote(ranked: list[dict], keys: set[str]) -> list[dict]:
+    """지정한 키의 기사를 목록 맨 뒤로 민다.
+
+    False(0) < True(1) 안정 정렬이라 나머지 순서(관련성·매체 우선)는 그대로 유지된다.
+    """
+    return sorted(ranked, key=lambda it: it["dedupe_key"] in keys)
+
+
+def _annotate_shared(selected_by_symbol: dict[str, list[dict]]) -> None:
+    """최종 선택에도 남은 공유 기사에 shared_with를 채운다 (제자리 수정).
+
+    표시를 남기는 이유: 이 기사는 프롬프트에서 하나의 번호로 합쳐져야 한다.
+    번호가 종목마다 갈리면 LLM은 서로 다른 기사로 읽고, 같은 기사의 반복을
+    근거가 늘어난 것으로 오인한다. 사후에 '같은 근거·반대 감성'도 볼 수 없다.
+    """
+    owners: dict[str, list[str]] = defaultdict(list)
+    for sym, items in selected_by_symbol.items():
+        for it in items:
+            owners[it["dedupe_key"]].append(sym)
+    for sym, items in selected_by_symbol.items():
+        for it in items:
+            it["shared_with"] = [s for s in owners[it["dedupe_key"]] if s != sym]
+
+
+def _select_across_symbols(pools: dict[str, list[dict]],
+                           display: int) -> dict[str, list[dict]]:
+    """종목별 후보 풀에서 종목 간 중복을 고려해 display개씩 고른다.
+
+    종목 간 중복 배제 (2단계):
+      1차 — 종목별로 평소대로 선택하고, 둘 이상에 함께 뽑힌 기사를 찾는다
+      2차 — 그 기사를 후순위로 밀어 다시 선택한다
+
+    '배제'가 아니라 '후순위'인 이유: 두 종목을 실제로 함께 다룬 기사는 양쪽 모두에
+    유효한 근거다. 대체할 고유 기사가 없으면 빈칸보다 낫다. 반면 고유 기사가 있는데도
+    공유 기사가 자리를 차지하면 두 종목이 동시에 근거 한 칸씩을 잃는다 —
+    삼성전자·SK하이닉스처럼 늘 같이 묶이는 조합에서 3회 반복된 문제다.
+
+    두 단계로 나눈 이유: 한 번에 '먼저 수집한 종목이 가져간다'로 처리하면
+    dict 순서가 어느 종목이 근거를 갖는지를 정하게 된다. 판단 근거가 수집 순서에
+    좌우되면 안 된다. 2단계 방식은 양쪽에서 동시에 밀어내므로 순서와 무관하다.
+    """
+    out = {sym: _select(pool, display, MAX_MARKET_WIDE)[0]
+           for sym, pool in pools.items()}
+    shared = _shared_keys(out)
+    if shared:
+        out = {sym: _select(_demote(pool, shared), display, MAX_MARKET_WIDE)[0]
+               for sym, pool in pools.items()}
+    _annotate_shared(out)
+    return out
+
+
 def search_stock_news_batch(names_by_symbol: dict[str, str], display: int = 3,
-                            days: int = 7, pause: float = 0.1) -> dict[str, list[dict]]:
-    """여러 종목의 뉴스를 순차 수집. {symbol: [뉴스…]}."""
-    out: dict[str, list[dict]] = {}
+                            days: int = 7, pause: float = 0.1,
+                            errors: dict | None = None) -> dict[str, list[dict]]:
+    """여러 종목의 뉴스를 순차 수집. {symbol: [뉴스…]}.
+
+    선택은 _select_across_symbols가 맡는다 — 두 종목을 함께 다룬 기사가 각 종목의
+    3칸을 동시에 잠식하지 않도록 후순위로 민다.
+
+    errors: dict를 넘기면 {symbol: 실패사유}가 채워진다. 수집 실패를 '뉴스 없음'과
+    구분하기 위함 — 조용한 실패는 뉴스가 끊긴 채로 판단이 계속되게 만든다. (원칙 3)
+    """
+    pools: dict[str, list[dict]] = {}
     for i, (sym, name) in enumerate(names_by_symbol.items()):
-        try:
-            out[sym] = search_stock_news(name, display=display, days=days)
-        except Exception:
-            out[sym] = []
+        pools[sym] = _ranked_stock_candidates(sym, name, days, errors)
         if pause and i < len(names_by_symbol) - 1:
             time.sleep(pause)
-    return out
+    return _select_across_symbols(pools, display)
+
+
+def _ranked_stock_candidates(symbol: str, name: str, days: int,
+                             errors: dict | None) -> list[dict]:
+    """한 종목의 정렬된 후보 풀. 실패는 errors에 남기고 빈 목록을 준다."""
+    if not name:
+        if errors is not None:
+            errors[symbol] = "종목명 없음 (코드만으로는 검색 불가)"
+        return []
+    try:
+        ranked, meta = _fetch_ranked(f"{name} {QUERY_SUFFIX}", days=days,
+                                     oversample=STOCK_OVERSAMPLE, name=name)
+    except Exception as e:
+        if errors is not None:
+            errors[symbol] = f"{type(e).__name__}: {e}"
+        return []
+    if meta.get("error") and errors is not None:
+        errors[symbol] = meta["error"]
+    return ranked

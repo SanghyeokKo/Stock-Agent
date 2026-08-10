@@ -42,6 +42,8 @@ export default function DecisionDetail({ d }) {
   const signals = d.signals_summary || {};
   const stocks = d.llm?.stocks || [];
   const news = d.llm?.news_used || {};
+  const newsErrors = d.llm?.news_errors || {};
+  const conflicts = d.llm?.shared_evidence_conflicts || [];
   const qh = d.quote_health;
   const dormant = d.dormant_rules || [];
   const quoteErrors = d.quote_errors || {};
@@ -247,7 +249,8 @@ export default function DecisionDetail({ d }) {
           )}
 
           {/* ── ④ LLM이 본 뉴스 ── */}
-          {Object.keys(news).length > 0 && (
+          {(Object.keys(news).length > 0 ||
+            Object.keys(newsErrors).length > 0) && (
             <section>
               <div className="text-muted mb-1.5">
                 ④ LLM이 본 뉴스 ({Object.keys(news).length}건)
@@ -267,7 +270,8 @@ export default function DecisionDetail({ d }) {
                     <li key={nid} className="flex items-start gap-2">
                       <span className="font-mono text-muted shrink-0">{nid}</span>
                       <span className="font-mono text-muted shrink-0">
-                        [{it.symbol}]
+                        [{(it.symbols || [it.symbol]).join(", ")}]
+                        {(it.symbols || []).length > 1 && " [공통]"}
                       </span>
                       <span className="flex-1 min-w-0">
                         {it.url ? (
@@ -288,6 +292,31 @@ export default function DecisionDetail({ d }) {
                   );
                 })}
               </ul>
+
+              {/* 수집 실패를 '기사 없음'과 같은 화면으로 두면 며칠간 모른다 */}
+              {Object.entries(newsErrors).map(([sym, err]) => (
+                <div key={sym} className="text-down text-[11px] mt-1 pl-2">
+                  ⚠️ 뉴스 수집 실패 [{sym}] {err}
+                </div>
+              ))}
+
+              {/* 같은 기사에 반대 감성 — 비교 기사면 정상이라 차단은 하지 않는다 */}
+              {conflicts.length > 0 && (
+                <div className="mt-2 pl-2 text-[11px]">
+                  <div className="text-muted">
+                    ※ 같은 기사에 상반된 감성 ({conflicts.length}건) — 비교 기사라면
+                    정상일 수 있으니 근거 설명을 확인하세요
+                  </div>
+                  {conflicts.map((c) => (
+                    <div key={c.news_id} className="text-muted">
+                      {c.news_id} {c.title} ·{" "}
+                      {Object.entries(c.sentiments)
+                        .map(([s, v]) => `${s} ${num(v, 2)}`)
+                        .join(", ")}
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           )}
         </div>

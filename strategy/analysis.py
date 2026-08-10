@@ -83,7 +83,8 @@ class MarketAnalysis(BaseModel):
 
 def _stub(reason: str) -> dict:
     return {"model": "stub", "market_summary": f"llm disabled: {reason}",
-            "stocks": [], "news_used": {}}
+            "stocks": [], "news_used": {}, "news_errors": {},
+            "shared_evidence_conflicts": []}
 
 def _enabled() -> bool:
     return os.getenv("LLM_ANALYSIS_ENABLED", "true").lower() == "true"
@@ -108,24 +109,82 @@ def _resolve_name(symbol: str, names: dict) -> str:
     return name or symbol
 
 
-def _collect_news(symbols: list[str], names: dict) -> dict[str, list[dict]]:
-    """네이버 뉴스 검색으로 종목별 뉴스 수집. 실패 시 빈 dict (사이클은 계속).
+def _collect_news(symbols: list[str], names: dict) -> tuple[dict[str, list[dict]], dict]:
+    """네이버 뉴스 검색으로 종목별 뉴스 수집. 반환: (종목별 뉴스, 종목별 실패사유).
 
     Tavily(해외 웹 검색)에서 교체 — 국내 종목은 네이버가 기사 수·최신성 모두 우월하고
     공식 API라 크롤링과 달리 차단 위험이 없다.
     반환 형태가 동일하므로 출처 검증 게이트 등 하위 로직은 그대로 동작한다.
+
+    실패해도 사이클은 계속하되 원인은 돌려준다 — 수집 실패와 '기사가 없는 날'이
+    똑같이 뉴스 0건으로 보이면 무인 운영에서 며칠간 눈치채지 못한다. (원칙 3)
     """
+    errors: dict = {}
     try:
         from brokers.news import search_stock_news_batch
-    except Exception:
-        return {}
+    except Exception as e:
+        return {}, {"_import": f"{type(e).__name__}: {e}"}
 
     name_map = {sym: _resolve_name(sym, names) for sym in symbols}
     try:
-        return search_stock_news_batch(
-            name_map, display=NEWS_PER_SYMBOL, days=NEWS_DAYS)
-    except Exception:
-        return {}
+        news = search_stock_news_batch(
+            name_map, display=NEWS_PER_SYMBOL, days=NEWS_DAYS, errors=errors)
+    except Exception as e:
+        return {}, {"_batch": f"{type(e).__name__}: {e}"}
+    return news, errors
+
+
+def _number_news(symbols: list[str], news: dict[str, list[dict]]) -> dict[str, dict]:
+    """뉴스에 번호(N1, N2…)를 매긴다. 여러 종목이 같은 기사를 물면 번호는 하나다.
+
+    번호를 종목마다 따로 주면 LLM은 같은 기사를 서로 다른 두 기사로 읽는다.
+    그러면 (1) 반복이 근거가 늘어난 것처럼 보여 확신도가 부풀고,
+    (2) 같은 기사에 상반된 감성을 매겨도 스스로 모순을 눈치채지 못한다.
+    삼성전자·SK하이닉스처럼 늘 함께 다뤄지는 조합에서 3회 반복된 문제다.
+    """
+    id_to_item: dict[str, dict] = {}
+    key_to_id: dict[str, str] = {}
+    for sym in symbols:
+        for it in news.get(sym, []):
+            key = it.get("dedupe_key") or it.get("title", "")
+            nid = key_to_id.get(key)
+            if nid:
+                syms = id_to_item[nid]["symbols"]
+                if sym not in syms:
+                    syms.append(sym)
+                continue
+            nid = f"N{len(id_to_item) + 1}"
+            key_to_id[key] = nid
+            id_to_item[nid] = {**it, "symbols": [sym]}
+    return id_to_item
+
+
+def _shared_evidence_conflicts(stocks: list[dict], id_to_item: dict) -> list[dict]:
+    """같은 기사를 인용한 종목들의 감성이 서로 반대인 경우를 찾는다.
+
+    중복 인용 자체는 막지 않는다 — '목표주가 SK하이닉스 3배, 삼성전자 2배'처럼
+    두 종목을 비교한 기사는 한쪽에 긍정, 다른 쪽에 부정인 것이 정상이다.
+    다만 '같은 근거에서 반대 결론'은 사람이 봐야 할 신호라 기록만 남긴다.
+    차단하면 정상적인 상대 비교까지 죽는다.
+
+    ±0.2는 노이즈 제외선 — +0.05/-0.03 같은 중립끼리의 부호 차이는 걸러낸다.
+    """
+    by_id: dict[str, list[dict]] = {}
+    for st in stocks:
+        for i in st.get("evidence_ids") or []:
+            if i in id_to_item:
+                by_id.setdefault(i, []).append(st)
+
+    out = []
+    for nid, sts in by_id.items():
+        sentiments = {st["symbol"]: st.get("sentiment") or 0.0 for st in sts}
+        if len(sentiments) < 2:
+            continue
+        vals = list(sentiments.values())
+        if any(v > 0.2 for v in vals) and any(v < -0.2 for v in vals):
+            out.append({"news_id": nid, "title": id_to_item[nid]["title"],
+                        "sentiments": sentiments})
+    return out
 
 def _mask_injection(text: str) -> str:
     """뉴스 본문 내 지시성 문구 마스킹 (심층 방어 — 구조적 방어는 계층 분리가 담당)."""
@@ -167,15 +226,10 @@ def analyze(collected: dict, signals: dict,
 
     names = symbol_names or {}
     symbols = list(signals["symbols"].keys())[:MAX_SYMBOLS]
-    news = _collect_news(symbols, names)
+    news, news_errors = _collect_news(symbols, names)
     # 뉴스에 번호를 부여하고, LLM에는 URL을 보여주지 않는다.
     # → LLM이 URL을 지어낼 수 없고, 번호는 복사 실패가 없다.
-    id_to_item: dict[str, dict] = {}
-    _n = 0
-    for sym in symbols:
-        for it in news.get(sym, []):
-            _n += 1
-            id_to_item[f"N{_n}"] = {**it, "symbol": sym}
+    id_to_item = _number_news(symbols, news)
     allowed_ids = set(id_to_item)
     # ── 프롬프트: 계산된 수치를 표로만 제공 (LLM 산수 금지) ──
     sig_lines = []
@@ -190,7 +244,11 @@ def analyze(collected: dict, signals: dict,
     for nid, it in id_to_item.items():
         # 시황 기사는 표시해 둔다 — 개별 종목 감성 근거로 오용하는 사례가 반복됐다
         tag = " [시황]" if it.get("is_market_wide") else ""
-        news_lines.append(f"- {nid} [{it['symbol']}]{tag} {it['title']}\n"
+        # 여러 종목을 함께 다룬 기사 — 종목 수만큼 반복된 게 아니라 하나의 기사다
+        syms = it["symbols"]
+        if len(syms) > 1:
+            tag += " [공통]"
+        news_lines.append(f"- {nid} [{', '.join(syms)}]{tag} {it['title']}\n"
                           f"  {_mask_injection(it['content'])}")
 
     system = (
@@ -211,6 +269,10 @@ def analyze(collected: dict, signals: dict,
         "(9) invalidation_condition은 '실적 악화 시' 같은 단문이 아니라, "
         "관측 가능한 사건이나 수치(트리거)와 그때 어떻게 하겠다는 대응을 모두 담은 "
         "완결된 문장으로 작성하라."
+        "(10) [공통] 표시는 여러 종목을 한꺼번에 다룬 '하나의' 기사다. "
+        "같은 내용이 여러 번 나온 것이 아니므로 근거가 그만큼 늘어난 것으로 세지 마라. "
+        "이 기사를 두 종목에 서로 다른 방향의 감성으로 쓰려면(예: 비교 기사에서 "
+        "한 종목이 상대적으로 우위) 그 차이의 근거를 reasoning에 반드시 밝혀라."
     )
     user = (f"[계산된 시그널]\n" + "\n".join(sig_lines) +
             f"\n\n[수집된 뉴스]\n" + ("\n".join(news_lines) or "(수집된 뉴스 없음)") +
@@ -242,11 +304,17 @@ def analyze(collected: dict, signals: dict,
         })
 
     # LLM이 무엇을 보고 판단했는지 기록 — 없으면 사후 검증이 불가능하다
-    news_used = {nid: {"symbol": v["symbol"], "title": v["title"],
+    news_used = {nid: {# symbol(단수)은 기존 로그·화면 호환용. 실제 목록은 symbols다
+                       "symbol": v["symbols"][0], "symbols": v["symbols"],
+                       "title": v["title"],
                        "url": v["url"], "published_at": v.get("published_at"),
                        # 시황 기사가 개별 종목 근거로 인용됐는지 사후에 보기 위함
                        "is_market_wide": bool(v.get("is_market_wide"))}
                  for nid, v in id_to_item.items()}
 
     return {"model": settings.MAIN_MODEL, "market_summary": result.market_summary,
-            "stocks": stocks, "news_used": news_used}
+            "stocks": stocks, "news_used": news_used,
+            # 뉴스가 0건일 때 '기사가 없는 날'인지 '수집이 깨진 날'인지 구분한다
+            "news_errors": news_errors,
+            # 같은 기사에 상반된 감성 — 차단하지 않고 사람이 보게만 한다
+            "shared_evidence_conflicts": _shared_evidence_conflicts(stocks, id_to_item)}
