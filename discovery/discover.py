@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from db.database import SessionLocal
 from db.models import Strategy, StockMaster, StrategyProposal
-from discovery.screener import Candidate, ScreenCriteria, screen
+from discovery.screener import DROP_QUOTE, ScreenCriteria, screen
 from strategy.analysis import _collect_news, _mask_injection, find_forbidden
 
 MAX_NEW_WEIGHT = 15.0        # 신규 편입 종목의 최대 제안 비중(%) — 안전 상한
@@ -60,6 +60,25 @@ def _impact_preview(current_targets: dict, picks: list[dict]) -> dict:
     }
 
 
+def _no_candidate_note(report) -> str:
+    """후보 0건의 원인을 한 줄로 요약한다.
+
+    '스크리닝 통과 후보 없음'은 세 가지 다른 상황을 같은 문구로 덮는다:
+      ① 유니버스를 잘못 받았다(랭킹 실패 → 종목코드순 소형주 40개)
+      ② 시세가 전멸했다
+      ③ 필터가 실제로 다 걸렀다 (이것만이 '정상적인 0건'이다)
+    ①·②를 ③으로 오인하면 발굴이 망가진 채 몇 주가 지난다.
+    """
+    if report.universe_degraded:
+        return (f"유니버스 이상 — 거래대금 랭킹 실패로 종목마스터 폴백"
+                f"(종목코드순 {report.universe_count}개). 사유: {report.universe_error}")
+    if report.scanned and report.dropped.get(DROP_QUOTE, 0) == report.scanned:
+        return f"시세 조회 전멸 ({report.scanned}종목) — 후보 없음이 아니라 수집 실패"
+    top = sorted(report.dropped.items(), key=lambda kv: -kv[1])[:3]
+    detail = ", ".join(f"{k} {v}건" for k, v in top)
+    return f"스크리닝 통과 후보 없음 (스캔 {report.scanned}종목 · {detail})"
+
+
 def run_discovery(criteria: Optional[ScreenCriteria] = None) -> dict:
     """스크리닝 → LLM 분석 → 게이트 → 전략 제안(pending) 생성."""
     criteria = criteria or ScreenCriteria()
@@ -78,13 +97,16 @@ def run_discovery(criteria: Optional[ScreenCriteria] = None) -> dict:
     # ── 2) 정량 스크리닝 (순수 코드) ──
     held = set(current_targets)
     criteria.exclude_held = True
-    candidates: list[Candidate] = screen(criteria, held_symbols=held)
+    candidates, report = screen(criteria, held_symbols=held)
     if not candidates:
-        return {"picks": [], "note": "스크리닝 통과 후보 없음"}
+        # '후보 없음'만 남기면 유니버스가 망가진 날과 필터가 다 거른 날이
+        # 같은 문구로 보인다. 원인을 함께 돌려준다. (원칙 3)
+        return {"picks": [], "note": _no_candidate_note(report),
+                "screen_report": report.to_dict()}
 
     # ── 3) 뉴스 수집 (LLM 입력) ──
     names = {c.symbol: c.name for c in candidates}
-    news = _collect_news([c.symbol for c in candidates], names)
+    news, news_errors = _collect_news([c.symbol for c in candidates], names)
     allowed_urls = {it["url"] for lst in news.values() for it in lst if it.get("url")}
 
     # ── 4) LLM 분석 (Strict JSON) ──
@@ -136,7 +158,8 @@ def run_discovery(criteria: Optional[ScreenCriteria] = None) -> dict:
 
     if not passed:
         return {"picks": [], "rejected": rejected, "market_view": result.market_view,
-                "note": "게이트를 통과한 편입 제안 없음"}
+                "note": "게이트를 통과한 편입 제안 없음",
+                "screen_report": report.to_dict(), "news_errors": news_errors}
 
     # ── 6) 전략 제안(pending) 생성 — 전략은 아직 바뀌지 않는다 ──
     impact = _impact_preview(current_targets, passed)
@@ -152,7 +175,9 @@ def run_discovery(criteria: Optional[ScreenCriteria] = None) -> dict:
                                        for p in passed),
             evidence={"candidates": [c.to_dict() for c in candidates],
                       "market_view": result.market_view,
-                      "rejected_by_gate": rejected},
+                      "rejected_by_gate": rejected,
+                      # 어떤 유니버스에서 어떻게 좁혀졌는지 — 승인 판단의 전제
+                      "screen_report": report.to_dict()},
             impact_preview=impact,
             source="discovery",
         )
@@ -161,4 +186,5 @@ def run_discovery(criteria: Optional[ScreenCriteria] = None) -> dict:
         pid = prop.id
 
     return {"proposal_id": pid, "picks": passed, "rejected": rejected,
-            "impact": impact, "market_view": result.market_view}
+            "impact": impact, "market_view": result.market_view,
+            "screen_report": report.to_dict(), "news_errors": news_errors}
