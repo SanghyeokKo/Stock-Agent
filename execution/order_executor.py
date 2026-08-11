@@ -20,6 +20,16 @@ class ExecutionError(Exception):
     pass
 
 
+class AmbiguousSubmitError(ExecutionError):
+    """주문이 브로커에 접수됐는지 알 수 없는 실패 (타임아웃·연결끊김·5xx).
+
+    ★ 이것을 '주문 거부'와 같이 취급하면 안 된다.
+      요청이 이미 거래소까지 갔는데 응답만 못 받았을 수 있어서,
+      실제로는 체결됐는데 시스템에는 '오류'로 남는다. (실제 발생했던 버그:
+      2026-08-04 005930 손절 매도 11주가 체결됐는데 '오류'로 기록됨)
+    """
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -62,12 +72,21 @@ def _submit_kis(broker, side: str, symbol: str, qty: int, price: int) -> dict:
     hashkey = _get_hashkey(broker, body)
     if hashkey:
         headers["hashkey"] = hashkey
-    resp = requests.post(
-        f"{broker.base}/uapi/domestic-stock/v1/trading/order-cash",
-        headers=headers, json=body, timeout=10,
-    )
+    try:
+        resp = requests.post(
+            f"{broker.base}/uapi/domestic-stock/v1/trading/order-cash",
+            headers=headers, json=body, timeout=10,
+        )
+    except (requests.Timeout, requests.ConnectionError) as e:
+        # 요청이 나갔는지, 나갔다면 접수됐는지 알 수 없다 → 거부로 단정 금지
+        raise AmbiguousSubmitError(f"주문 전송 응답 없음 ({type(e).__name__}): {e}")
+    if resp.status_code >= 500:
+        raise AmbiguousSubmitError(f"브로커 5xx 응답 — 접수 여부 불명: {resp.status_code}")
     resp.raise_for_status()
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise AmbiguousSubmitError(f"주문 응답 해석 실패 — 접수 여부 불명: {e}")
     if data.get("rt_cd") != "0":
         raise ExecutionError(f"KIS 주문 거부: {data.get('msg1', data)}")
     return data
@@ -136,9 +155,22 @@ def execute_proposal(proposal_id: int, decided_by: str = "user") -> dict:
             return {"ok": True, "proposal_id": p.id, "decided_by": decided_by,
                     "broker_order_id": log.broker_order_id, "status": log.status}
         except Exception as e:
-            p.status = "failed"
+            # ── 브로커가 명시적으로 거부한 것만 'error' ──
+            # 접수 여부가 불명(타임아웃·5xx)이면 'unconfirmed'로 남겨
+            # fill_manager가 계속 대조하게 한다. '오류'로 덮으면
+            # 실제 체결된 주문이 장부에서 통째로 사라진다.
+            ambiguous = isinstance(e, AmbiguousSubmitError)
+            p.status = "failed" if not ambiguous else "submit_unconfirmed"
             s.add(TradeLog(proposal_id=p.id, symbol=p.symbol, side=p.side,
-                           qty=p.qty, status="error",
-                           raw_response={"error": str(e)}))
+                           qty=p.qty,
+                           status="unconfirmed" if ambiguous else "error",
+                           raw_response={"error": str(e),
+                                         "ambiguous": ambiguous,
+                                         "sync_note": (
+                                             "주문 접수 여부 불명 — 체결 대조 대기"
+                                             if ambiguous else "브로커 주문 거부")}))
             s.commit()
+            if ambiguous:
+                raise AmbiguousSubmitError(
+                    f"주문 접수 여부 확인 불가 — 계좌 확인 필요: {e}")
             raise ExecutionError(f"주문 실행 실패: {e}")

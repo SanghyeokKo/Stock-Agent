@@ -37,6 +37,10 @@ def _reconcile_job():
         r = reconcile_fills(cancel_stale=True)
         if r["filled"] or r["canceled"] or r["errors"]:
             print(f"[daemon] reconcile: {r}")
+        # 체결 여부를 확정 못 한 주문은 조용히 지나가면 안 된다 (원칙 3)
+        if r.get("unconfirmed"):
+            print(f"[daemon] ❗ 체결 확인 불가 {r['unconfirmed']}건 — "
+                  f"계좌 직접 확인 필요: {r['errors']}")
     except Exception as e:
         print(f"[daemon] reconcile 실패: {e}")
 

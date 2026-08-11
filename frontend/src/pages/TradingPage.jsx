@@ -166,7 +166,9 @@ const FILL_STATUS = {
   simulated: ["모의체결", "text-muted"],
   canceled: ["취소", "text-muted"],
   expired_canceled: ["미체결취소", "text-up"],
-  error: ["오류", "text-up"],
+  error: ["주문거부", "text-up"],
+  // 접수 여부/체결 여부를 확정하지 못한 주문 — 사람이 계좌를 직접 봐야 한다
+  unconfirmed: ["확인필요", "text-gold"],
 };
 
 function TradeHistory() {
@@ -193,8 +195,13 @@ function TradeHistory() {
         <div className="mb-3 text-xs text-muted">
           정산 결과 — 체결 {reconcile.data.filled} · 부분 {reconcile.data.partial} ·
           취소 {reconcile.data.canceled} · 미체결 {reconcile.data.still_open}
+          {reconcile.data.unconfirmed > 0 && (
+            <span className="text-gold"> · 확인필요 {reconcile.data.unconfirmed}</span>
+          )}
           {reconcile.data.errors?.length > 0 && (
-            <span className="text-up"> · 오류 {reconcile.data.errors.length}</span>
+            <div className="text-up mt-1 space-y-0.5">
+              {reconcile.data.errors.map((e, i) => <div key={i}>· {e}</div>)}
+            </div>
           )}
         </div>
       )}

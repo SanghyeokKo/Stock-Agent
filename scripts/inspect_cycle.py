@@ -165,6 +165,36 @@ def inspect(d: DecisionLog):
             print(f"       {pairs}")
 
 
+def inspect_orders(s):
+    """[10] 주문 상태 불일치 — 브로커와 장부가 어긋난 주문을 올린다.
+
+    무인 운영에서 가장 놓치기 쉬운 것이 '접수'인 채로 굳은 주문이다.
+    실제 계좌에는 체결돼 있는데 장부만 모르는 상태라, 보유수량·실현손익이
+    조용히 틀어진다. 매일 눈에 띄게 찍는다.
+    """
+    from db.models import TradeLog
+    from execution.fill_utils import should_escalate
+
+    rows = (s.query(TradeLog)
+             .filter(TradeLog.status.in_(("submitted", "partial", "unconfirmed")))
+             .order_by(TradeLog.id).all())
+    print("\n" + "=" * 72)
+    print("[10] 주문 상태 점검")
+    if not rows:
+        print("  미확정 주문 없음 ✅")
+        return
+
+    for t in rows:
+        stale = should_escalate(t.created_at)
+        flag = "❗확인필요" if (t.status == "unconfirmed" or stale) else "  진행중"
+        note = (t.raw_response or {}).get("sync_note", "")
+        print(f"  {flag} id={t.id} {t.created_at:%Y-%m-%d %H:%M} "
+              f"{t.symbol} {t.side} {t.filled_qty}/{t.qty}주 status={t.status}")
+        print(f"          최종확인={t.last_checked_at or '없음'}  {note}")
+        if stale and t.status != "unconfirmed":
+            print("          ※ 주문일이 지났는데 미확정 — 브로커 대조가 실패하고 있습니다")
+
+
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with SessionLocal() as s:
@@ -172,9 +202,10 @@ def main():
                  .order_by(DecisionLog.id.desc()).limit(n).all())
         if not rows:
             print("판단 로그가 없습니다.")
-            return
-        for d in reversed(rows):
-            inspect(d)
+        else:
+            for d in reversed(rows):
+                inspect(d)
+        inspect_orders(s)
 
 
 if __name__ == "__main__":

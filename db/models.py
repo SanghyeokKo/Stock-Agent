@@ -112,7 +112,11 @@ class TradeLog(Base):
     side: Mapped[str] = mapped_column(String(4))
     qty: Mapped[int] = mapped_column(Integer)
     filled_price: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
-    # status: submitted | filled | partial | canceled | expired_canceled | error | simulated
+    # status: submitted | filled | partial | canceled | expired_canceled
+    #       | error       — 브로커가 명시적으로 거부 (체결 없음이 확정)
+    #       | unconfirmed — 접수/체결 여부 확정 불가. 사람이 계좌를 봐야 한다.
+    #                       ★ error와 절대 합치지 말 것 (실제 체결이 숨는다)
+    #       | simulated   — mock 브로커
     status: Mapped[str] = mapped_column(String(24), default="submitted")
     filled_qty: Mapped[int] = mapped_column(Integer, default=0)         # 체결 수량 (부분체결 추적)
     last_checked_at: Mapped[datetime | None] = mapped_column(
