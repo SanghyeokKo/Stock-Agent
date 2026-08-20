@@ -172,12 +172,18 @@ def inspect_orders(s):
     실제 계좌에는 체결돼 있는데 장부만 모르는 상태라, 보유수량·실현손익이
     조용히 틀어진다. 매일 눈에 띄게 찍는다.
     """
-    from db.models import TradeLog
+    from db.models import OrderProposal, TradeLog
     from execution.fill_utils import should_escalate
 
     rows = (s.query(TradeLog)
              .filter(TradeLog.status.in_(("submitted", "partial", "unconfirmed")))
              .order_by(TradeLog.id).all())
+    # 사람이 승인 단계에서 수량을 줄였는지 — 부분체결과 헷갈리지 않게 따로 표시
+    proposed = {}
+    pids = [t.proposal_id for t in rows if t.proposal_id]
+    if pids:
+        for p in s.query(OrderProposal).filter(OrderProposal.id.in_(pids)).all():
+            proposed[p.id] = p.qty
     print("\n" + "=" * 72)
     print("[10] 주문 상태 점검")
     if not rows:
@@ -188,8 +194,11 @@ def inspect_orders(s):
         stale = should_escalate(t.created_at)
         flag = "❗확인필요" if (t.status == "unconfirmed" or stale) else "  진행중"
         note = (t.raw_response or {}).get("sync_note", "")
+        prop_qty = proposed.get(t.proposal_id)
+        cut = (f"  (사람이 조정: 제안 {prop_qty}주 → 승인 {t.qty}주)"
+               if prop_qty and prop_qty > t.qty else "")
         print(f"  {flag} id={t.id} {t.created_at:%Y-%m-%d %H:%M} "
-              f"{t.symbol} {t.side} {t.filled_qty}/{t.qty}주 status={t.status}")
+              f"{t.symbol} {t.side} {t.filled_qty}/{t.qty}주 status={t.status}{cut}")
         print(f"          최종확인={t.last_checked_at or '없음'}  {note}")
         if stale and t.status != "unconfirmed":
             print("          ※ 주문일이 지났는데 미확정 — 브로커 대조가 실패하고 있습니다")

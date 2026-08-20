@@ -25,8 +25,9 @@ export const endpoints = {
   daemonStatus: () => api.get("/v1/trading/daemon/status").then((r) => r.data),
   runCycle: () => api.post("/v1/trading/cycle/run").then((r) => r.data),
   approvals: () => api.get("/v1/trading/approvals").then((r) => r.data),
-  approveProposal: (id) =>
-    api.post(`/v1/trading/approvals/${id}/approve`).then((r) => r.data),
+  // qty=null이면 제안 전량 승인. 숫자를 주면 그 수량만 주문한다(증량은 서버가 거부).
+  approveProposal: (id, qty = null) =>
+    api.post(`/v1/trading/approvals/${id}/approve`, { qty }).then((r) => r.data),
   rejectProposal: (id, note) =>
     api.post(`/v1/trading/approvals/${id}/reject`, { note }).then((r) => r.data),
   setMode: (mode, confirm = "") =>

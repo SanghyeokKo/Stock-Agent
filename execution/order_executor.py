@@ -4,6 +4,7 @@
 - 입력은 DB의 OrderProposal(pending)만 받는다. LLM 출력·Policy 객체 직접 수신 금지.
 - 제안 상태 전이(pending→approved→executed/failed)가 곧 idempotency 잠금.
 - 실행 직전 시세 재조회: 제안가 대비 ±2% 초과 괴리 시 자동 만료 (stale 가드).
+- 사람이 승인 수량을 줄이는 것은 허용, 늘리는 것은 금지 (Risk 검증 우회 방지).
 - KIS 모의투자 주문 TR: 매수 VTTC0802U / 매도 VTTC0801U (실전: TTTC…).
 """
 from datetime import datetime, timezone
@@ -18,6 +19,39 @@ STALE_PCT = 2.0                      # 실행 직전 가격 괴리 허용 한도
 
 class ExecutionError(Exception):
     pass
+
+
+class QtyOverrideError(ExecutionError):
+    """사람이 조정한 승인 수량이 허용 범위를 벗어남 (주문 전에 걸러진다)."""
+
+
+def resolve_approved_qty(proposed_qty: int, qty_override: int | None) -> int:
+    """사람이 조정한 승인 수량을 검증해 실제 주문 수량으로 확정한다. (순수 함수)
+
+    허용 범위는 1 ~ proposed_qty.
+
+    ★ 상한을 두는 이유 — Risk 검증(주문금액 상한·단일종목 상한·최소현금 유지)은
+      '제안 수량'을 전제로 통과했다. 수량을 줄이면 매수의 모든 검사가 단조적으로
+      더 안전해지므로 재검증 없이 안전하지만, 늘리면 검증되지 않은 주문이 되어
+      Risk 계층을 통째로 우회한다. UI 제한만으로는 막을 수 없어 여기서 막는다.
+
+    ★ 0주를 막는 이유 — 0주 승인은 사실상 거부인데, 거부 경로에는 사유가 남고
+      (복기용) 거부율 통계에 잡힌다. 0주를 '승인'으로 흘리면 아무 기록 없이
+      거부한 셈이 되어 4주 검증 통계가 조용히 왜곡된다.
+    """
+    if qty_override is None:
+        return proposed_qty
+    if isinstance(qty_override, bool) or not isinstance(qty_override, int):
+        raise QtyOverrideError(f"승인 수량은 정수여야 합니다: {qty_override!r}")
+    if qty_override < 1:
+        raise QtyOverrideError(
+            "0주는 승인이 아니라 거부입니다 — 거부 버튼을 사용하세요 "
+            "(사유가 복기 기록에 남습니다)")
+    if qty_override > proposed_qty:
+        raise QtyOverrideError(
+            f"승인 수량 {qty_override}주가 제안 수량 {proposed_qty}주를 초과합니다. "
+            f"Risk 검증은 제안 수량 기준으로 통과했으므로 증량은 허용되지 않습니다")
+    return qty_override
 
 
 class AmbiguousSubmitError(ExecutionError):
@@ -92,8 +126,14 @@ def _submit_kis(broker, side: str, symbol: str, qty: int, price: int) -> dict:
     return data
 
 
-def execute_proposal(proposal_id: int, decided_by: str = "user") -> dict:
-    """승인된 제안을 주문으로 실행. 모든 단계는 원자적 상태 전이로 보호된다."""
+def execute_proposal(proposal_id: int, decided_by: str = "user",
+                     qty_override: int | None = None) -> dict:
+    """승인된 제안을 주문으로 실행. 모든 단계는 원자적 상태 전이로 보호된다.
+
+    qty_override: 사람이 승인 화면에서 줄인 수량 (None = 제안 전량).
+      줄인 나머지는 별도로 추적하지 않는다. 다음 사이클이 실제 보유량에서
+      목표비중 편차를 다시 계산하므로, 편차가 남아 있으면 후보가 다시 생성된다.
+    """
     order_broker, quote_broker = _brokers()
 
     with SessionLocal() as s:
@@ -104,6 +144,9 @@ def execute_proposal(proposal_id: int, decided_by: str = "user") -> dict:
         # ── idempotency: pending이 아닌 제안은 절대 재실행하지 않음 ──
         if p.status != "pending":
             raise ExecutionError(f"이미 처리된 제안 (status={p.status})")
+
+        # ── 승인 수량 확정: 상태를 건드리기 전에 검증한다 ──
+        order_qty = resolve_approved_qty(p.qty, qty_override)
 
         # ── 만료 확인 ──
         if p.expires_at and _now() > p.expires_at:
@@ -131,29 +174,35 @@ def execute_proposal(proposal_id: int, decided_by: str = "user") -> dict:
                 f"(제안가 {p.limit_price:,} vs 현재 {cur:,.0f})")
 
         # ── 상태 잠금 후 주문 ──
+        # approved_qty는 항상 남긴다(전량 승인이어도). '조정 안 함'과
+        # '컬럼이 비어 있음'을 나중에 구분할 수 있어야 복기가 가능하다.
         p.status, p.decided_at = "approved", _now()
+        p.approved_qty = order_qty
         s.commit()
 
         try:
             if hasattr(order_broker, "_get"):          # KIS
-                data = _submit_kis(order_broker, p.side, p.symbol, p.qty, p.limit_price)
+                data = _submit_kis(order_broker, p.side, p.symbol, order_qty,
+                                   p.limit_price)
                 order_no = (data.get("output") or {}).get("ODNO", "")
                 # 지정가 주문은 주문가 근처에서 체결되므로 주문가를 잠정 체결가로 기록.
                 # 이후 reconcile이 실제 체결가를 조회하면 덮어쓴다. (실현손익 즉시 계산 가능)
                 log = TradeLog(proposal_id=p.id, broker_order_id=order_no,
-                               symbol=p.symbol, side=p.side, qty=p.qty,
+                               symbol=p.symbol, side=p.side, qty=order_qty,
                                filled_price=p.limit_price, status="submitted",
                                raw_response=data)
             else:                                       # mock: 가상 체결
                 log = TradeLog(proposal_id=p.id, broker_order_id=f"MOCK-{p.id}",
-                               symbol=p.symbol, side=p.side, qty=p.qty,
+                               symbol=p.symbol, side=p.side, qty=order_qty,
                                filled_price=p.limit_price, status="simulated",
                                raw_response={"mock": True})
             p.status = "executed"
             s.add(log)
             s.commit()
             return {"ok": True, "proposal_id": p.id, "decided_by": decided_by,
-                    "broker_order_id": log.broker_order_id, "status": log.status}
+                    "broker_order_id": log.broker_order_id, "status": log.status,
+                    "qty": order_qty, "proposed_qty": p.qty,
+                    "partial": order_qty < p.qty}
         except Exception as e:
             # ── 브로커가 명시적으로 거부한 것만 'error' ──
             # 접수 여부가 불명(타임아웃·5xx)이면 'unconfirmed'로 남겨
@@ -162,7 +211,7 @@ def execute_proposal(proposal_id: int, decided_by: str = "user") -> dict:
             ambiguous = isinstance(e, AmbiguousSubmitError)
             p.status = "failed" if not ambiguous else "submit_unconfirmed"
             s.add(TradeLog(proposal_id=p.id, symbol=p.symbol, side=p.side,
-                           qty=p.qty,
+                           qty=order_qty,
                            status="unconfirmed" if ambiguous else "error",
                            raw_response={"error": str(e),
                                          "ambiguous": ambiguous,

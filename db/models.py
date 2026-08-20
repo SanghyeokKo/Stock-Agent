@@ -91,7 +91,10 @@ class OrderProposal(Base):
     cycle_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     symbol: Mapped[str] = mapped_column(String(20))
     side: Mapped[str] = mapped_column(String(4))
-    qty: Mapped[int] = mapped_column(Integer)
+    qty: Mapped[int] = mapped_column(Integer)          # Policy가 제안한 수량 (사람이 줄여도 보존)
+    # 사람이 승인 단계에서 조정한 실제 주문 수량. None이면 제안 전량 그대로 승인.
+    # qty를 덮어쓰지 않는 이유: '시스템이 얼마를 제안했나'가 4주 검증의 원자료다.
+    approved_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
     limit_price: Mapped[int] = mapped_column(Integer)
     reasoning: Mapped[str] = mapped_column(Text, default="")
     risk_check_result: Mapped[dict] = mapped_column(JSONB, default=dict)

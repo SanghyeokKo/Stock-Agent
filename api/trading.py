@@ -158,12 +158,25 @@ def list_approvals():
                 for p in rows]
 
 
+class ApproveBody(BaseModel):
+    qty: int | None = None      # 사람이 조정한 승인 수량 (None = 제안 전량)
+
+
 @router.post("/approvals/{proposal_id}/approve")
-def approve_proposal(proposal_id: int):
-    """사람 승인 → 유일한 실행 경로(executor)로 주문. 실패 사유는 그대로 반환."""
-    from execution.order_executor import ExecutionError, execute_proposal
+def approve_proposal(proposal_id: int, body: ApproveBody | None = None):
+    """사람 승인 → 유일한 실행 경로(executor)로 주문. 실패 사유는 그대로 반환.
+
+    body.qty로 수량을 줄여 일부만 승인할 수 있다(증량은 executor가 거부).
+    줄인 나머지는 다음 사이클이 실제 보유량 기준으로 편차를 다시 계산하므로,
+    편차가 임계값 이상 남아 있으면 후보로 재생성된다.
+    """
+    from execution.order_executor import (ExecutionError, QtyOverrideError,
+                                          execute_proposal)
     try:
-        return execute_proposal(proposal_id, decided_by="user")
+        return execute_proposal(proposal_id, decided_by="user",
+                                qty_override=(body.qty if body else None))
+    except QtyOverrideError as e:      # 입력 오류 — 제안은 pending 그대로 남는다
+        raise HTTPException(400, str(e))
     except ExecutionError as e:
         raise HTTPException(409, str(e))
 
@@ -215,16 +228,18 @@ def list_trades(limit: int = 20):
     with SessionLocal() as s:
         rows = (s.query(TradeLog).order_by(TradeLog.id.desc()).limit(limit).all())
         # 주문가(limit_price)는 제안(proposal)에서 가져와 미체결 시에도 표시
-        prop_prices = {}
+        prop_prices, prop_qtys = {}, {}
         pids = [t.proposal_id for t in rows if t.proposal_id]
         if pids:
             for p in s.query(OrderProposal).filter(OrderProposal.id.in_(pids)).all():
                 prop_prices[p.id] = float(p.limit_price)
+                prop_qtys[p.id] = p.qty          # 사람이 줄였는지 화면에서 보이게
         return [{"id": t.id, "proposal_id": t.proposal_id,
                  "broker_order_id": t.broker_order_id, "symbol": t.symbol,
                  "side": t.side, "qty": t.qty, "filled_qty": t.filled_qty,
                  "filled_price": float(t.filled_price) if t.filled_price else None,
                  "limit_price": prop_prices.get(t.proposal_id),
+                 "proposed_qty": prop_qtys.get(t.proposal_id),
                  "status": t.status,
                  "last_checked_at": str(t.last_checked_at) if t.last_checked_at else None,
                  "created_at": str(t.created_at)} for t in rows]

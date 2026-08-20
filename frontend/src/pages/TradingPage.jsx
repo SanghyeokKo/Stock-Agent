@@ -39,7 +39,104 @@ function DaemonControls() {
   );
 }
 
-/* ── HITL 승인 큐 (Step 5) ─────────────────────── */
+/* ── HITL 승인 큐 (Step 5) — 승인 대기 주문 1건 ────
+   승인 수량을 줄여 일부만 담을 수 있다. 줄인 나머지는 시스템이 따로
+   기억하지 않는다 — 다음 사이클이 실제 보유량에서 목표비중 편차를 다시
+   계산하므로, 편차가 임계값 이상 남아 있으면 후보로 다시 올라온다.      */
+function ApprovalItem({ p, approve, reject }) {
+  const [qty, setQty] = useState(p.qty);
+  const remain = Math.max(0, Math.floor((new Date(p.expires_at) - Date.now()) / 60000));
+  const adjusted = qty !== p.qty;
+  const isExit = (p.reasoning || "").startsWith("exit_trigger");
+  const busy = approve.isPending && approve.variables?.id === p.id;
+  const err = approve.error && approve.variables?.id === p.id;
+  const clamp = (v) => Math.max(0, Math.min(p.qty, Math.floor(Number(v) || 0)));
+
+  return (
+    <div className="border border-gold/30 bg-gold/5 rounded-lg p-4">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="tabular text-sm">
+          <span className="font-medium">{p.symbol}</span>{" "}
+          <span className={p.side === "BUY" ? "text-up" : "text-down"}>{p.side}</span>{" "}
+          {p.qty}주 @ {won(p.limit_price)}
+          <span className="text-muted ml-2">= {won(p.qty * p.limit_price)}</span>
+        </div>
+        <span className="text-xs text-muted font-mono">만료까지 ~{remain}분</span>
+      </div>
+      <div className="text-xs text-muted mt-1.5">{p.reasoning}</div>
+
+      {/* ── 승인 수량 조정 ── */}
+      <div className="mt-3 pt-3 border-t border-gold/20">
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-xs text-muted">승인 수량</span>
+          {adjusted && (
+            <button onClick={() => setQty(p.qty)}
+                    className="text-[11px] text-muted hover:text-ink underline">
+              전량({p.qty}주)으로 되돌리기
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <input type="range" min="0" max={p.qty} step="1" value={qty}
+                 onChange={(e) => setQty(clamp(e.target.value))}
+                 className="flex-1 accent-gold" />
+          <input type="number" min="0" max={p.qty} value={qty}
+                 onChange={(e) => setQty(clamp(e.target.value))}
+                 className="w-20 px-2 py-1 rounded bg-paper border border-ink-line
+                            text-xs tabular text-right" />
+          <span className="text-xs text-muted">주</span>
+        </div>
+        <div className="text-xs tabular mt-1.5">
+          주문 금액 {won(qty * p.limit_price)}
+          {adjusted && qty > 0 && (
+            <span className="text-muted"> · 제안 {p.qty}주 중 {qty}주</span>
+          )}
+        </div>
+
+        {qty === 0 && (
+          <div className="text-[11px] text-muted mt-1.5">
+            0주는 승인이 아닙니다 — 아래 <b>거부</b>를 쓰세요. 사유가 복기 기록에 남습니다.
+          </div>
+        )}
+        {adjusted && qty > 0 && !isExit && (
+          <div className="text-[11px] text-muted mt-1.5">
+            남는 {p.qty - qty}주는 예약되지 않습니다. 다음 사이클에 목표비중 편차가
+            임계값 이상 남아 있으면 후보로 다시 올라옵니다.
+          </div>
+        )}
+        {adjusted && qty > 0 && isExit && (
+          <div className="text-[11px] text-down mt-1.5">
+            ⚠ 손절·청산 매도를 줄이는 것입니다. 남는 {p.qty - qty}주는 계속 노출된
+            상태로 유지되며, 조건이 유지되면 다음 사이클에 다시 매도 후보로 올라옵니다.
+          </div>
+        )}
+      </div>
+
+      {err && (
+        <div className="text-xs text-up mt-2">
+          ❌ {approve.error.response?.data?.detail || approve.error.message}
+        </div>
+      )}
+      <div className="flex gap-2 mt-3">
+        <button onClick={() => approve.mutate({ id: p.id, qty })}
+                disabled={approve.isPending || qty < 1}
+                className="px-4 py-1.5 rounded-lg text-xs font-medium bg-gold
+                           text-ink hover:brightness-110 disabled:opacity-40">
+          {busy ? "실행 중…"
+                : adjusted ? `${qty}주만 승인 → 주문 실행` : "승인 → 주문 실행"}
+        </button>
+        <button onClick={() => {
+                  const note = window.prompt("거부 사유 (복기용)", "") ?? "";
+                  reject.mutate({ id: p.id, note });
+                }}
+                className="px-4 py-1.5 rounded-lg text-xs bg-paper hover:bg-ink-line">
+          거부
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ApprovalQueue() {
   const qc = useQueryClient();
   const { data } = useQuery({
@@ -49,7 +146,9 @@ function ApprovalQueue() {
     qc.invalidateQueries({ queryKey: ["approvals"] });
     qc.invalidateQueries({ queryKey: ["decisions"] });
   };
-  const approve = useMutation({ mutationFn: endpoints.approveProposal, onSuccess: done });
+  const approve = useMutation({
+    mutationFn: ({ id, qty }) => endpoints.approveProposal(id, qty), onSuccess: done,
+  });
   const reject = useMutation({
     mutationFn: ({ id, note }) => endpoints.rejectProposal(id, note), onSuccess: done,
   });
@@ -64,51 +163,9 @@ function ApprovalQueue() {
         </div>
       )}
       <div className="space-y-3">
-        {items.map((p) => {
-          const remain = Math.max(0,
-            Math.floor((new Date(p.expires_at) - Date.now()) / 60000));
-          return (
-            <div key={p.id}
-                 className="border border-gold/30 bg-gold/5 rounded-lg p-4">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="tabular text-sm">
-                  <span className="font-medium">{p.symbol}</span>{" "}
-                  <span className={p.side === "BUY" ? "text-up" : "text-down"}>
-                    {p.side}
-                  </span>{" "}
-                  {p.qty}주 @ {won(p.limit_price)}
-                  <span className="text-muted ml-2">
-                    = {won(p.qty * p.limit_price)}
-                  </span>
-                </div>
-                <span className="text-xs text-muted font-mono">
-                  만료까지 ~{remain}분
-                </span>
-              </div>
-              <div className="text-xs text-muted mt-1.5">{p.reasoning}</div>
-              {approve.error && approve.variables === p.id && (
-                <div className="text-xs text-up mt-2">
-                  ❌ {approve.error.response?.data?.detail || approve.error.message}
-                </div>
-              )}
-              <div className="flex gap-2 mt-3">
-                <button onClick={() => approve.mutate(p.id)}
-                        disabled={approve.isPending}
-                        className="px-4 py-1.5 rounded-lg text-xs font-medium bg-gold
-                                   text-ink hover:brightness-110 disabled:opacity-40">
-                  {approve.isPending ? "실행 중…" : "승인 → 주문 실행"}
-                </button>
-                <button onClick={() => {
-                          const note = window.prompt("거부 사유 (복기용)", "") ?? "";
-                          reject.mutate({ id: p.id, note });
-                        }}
-                        className="px-4 py-1.5 rounded-lg text-xs bg-paper hover:bg-ink-line">
-                  거부
-                </button>
-              </div>
-            </div>
-          );
-        })}
+        {items.map((p) => (
+          <ApprovalItem key={p.id} p={p} approve={approve} reject={reject} />
+        ))}
       </div>
     </Card>
   );
